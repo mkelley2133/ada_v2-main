@@ -7,19 +7,53 @@ import CadWindow from './components/CadWindow';
 import BrowserWindow from './components/BrowserWindow';
 import ChatModule from './components/ChatModule';
 import ToolsModule from './components/ToolsModule';
-import { Mic, MicOff, Settings, X, Minus, Power, Video, VideoOff, Layout, Hand, Printer, Clock } from 'lucide-react';
+import WorkoutTracker from './components/WorkoutTracker';
+import { Mic, MicOff, Settings, X, Minus, Power, Video, VideoOff, Layout, Hand, Clock, Dumbbell } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 // MemoryPrompt removed - memory is now actively saved to project
 import ConfirmationPopup from './components/ConfirmationPopup';
 import AuthLock from './components/AuthLock';
-import KasaWindow from './components/KasaWindow';
-import PrinterWindow from './components/PrinterWindow';
 import SettingsWindow from './components/SettingsWindow';
+import SketchConverter from './components/SketchConverter';
+import FitnessGaming from './components/FitnessGaming';
+import PerformanceMonitor from './components/PerformanceMonitor';
+import AROverlay from './components/AROverlay';
+import AIFormAnalyzer from './components/AIFormAnalyzer';
+import HandTrackingCanvas from './components/HandTrackingCanvas';
+import VoiceCommandSystem from './components/VoiceCommandSystem';
 
 
 
 const socket = io('http://localhost:8000');
 const { ipcRenderer } = window.require('electron');
+
+// Global functions for voice command system
+window.toggleVoiceCommandSystem = () => setShowVoiceCommandSystem(prev => !prev);
+window.toggleAIFormAnalyzer = () => setShowAIFormAnalyzer(prev => !prev);
+window.togglePerformanceMonitor = () => setShowPerformanceMonitor(prev => !prev);
+window.toggleAROverlay = () => setShowAROverlay(prev => !prev);
+window.toggleFitnessGaming = () => setShowFitnessGaming(prev => !prev);
+window.toggleWorkoutTracker = () => setShowWorkoutTracker(prev => !prev);
+window.switchExercise = (exercise) => {
+    // This would be connected to the workout tracker
+    console.log('Switching to exercise:', exercise);
+};
+window.adjustDifficulty = (direction) => {
+    // This would be connected to the fitness gaming
+    console.log('Adjusting difficulty:', direction);
+};
+window.showStats = () => {
+    // This would show workout statistics
+    console.log('Showing statistics');
+};
+window.minimizeAllWindows = () => {
+    // This would minimize all windows
+    console.log('Minimizing all windows');
+};
+window.restoreAllWindows = () => {
+    // This would restore all windows
+    console.log('Restoring all windows');
+};
 
 function App() {
     const [status, setStatus] = useState('Disconnected');
@@ -43,28 +77,57 @@ function App() {
         return localStorage.getItem('face_auth_enabled') === 'true';
     });
 
+    // Alfred UI: permanently disable face auth / lock screen.
+    useEffect(() => {
+        localStorage.setItem('face_auth_enabled', 'false');
+        setFaceAuthEnabled(false);
+        setIsAuthenticated(true);
+        setIsLockScreenVisible(false);
+    }, []);
+
 
     const [isConnected, setIsConnected] = useState(true); // Power state DEFAULT ON
     const [isMuted, setIsMuted] = useState(true); // Mic state DEFAULT MUTED
     const [isVideoOn, setIsVideoOn] = useState(false); // Video state
     const [messages, setMessages] = useState([]);
-    const [inputValue, setInputValue] = useState('');
-    const [cadData, setCadData] = useState(null);
-    const [cadThoughts, setCadThoughts] = useState(''); // Streaming AI thoughts
-    const [cadRetryInfo, setCadRetryInfo] = useState({ attempt: 1, maxAttempts: 3, error: null }); // Retry status
-    const [browserData, setBrowserData] = useState({ image: null, logs: [] });
-    // showMemoryPrompt removed - memory is now actively saved to project
-    const [confirmationRequest, setConfirmationRequest] = useState(null); // { id, tool, args }
-    const [kasaDevices, setKasaDevices] = useState([]);
-    const [showKasaWindow, setShowKasaWindow] = useState(false);
-    const [showPrinterWindow, setShowPrinterWindow] = useState(false);
-    const [showCadWindow, setShowCadWindow] = useState(false);
-    const [showBrowserWindow, setShowBrowserWindow] = useState(false);
 
-    // Printing workflow status (for top toolbar display)
-    const [slicingStatus, setSlicingStatus] = useState({ active: false, percent: 0, message: '' });
-    const [activePrintStatus, setActivePrintStatus] = useState(null); // {printer, progress_percent, time_elapsed, state}
-    const [printerCount, setPrinterCount] = useState(0); // Count of connected printers
+    // Chat input (ChatModule)
+    const [inputValue, setInputValue] = useState('');
+
+    // Tool confirmation modal
+    const [confirmationRequest, setConfirmationRequest] = useState(null);
+
+    // CAD window state
+    const [showCadWindow, setShowCadWindow] = useState(false);
+    const [cadData, setCadData] = useState(null);
+    const [cadThoughts, setCadThoughts] = useState('');
+    const [cadRetryInfo, setCadRetryInfo] = useState({});
+
+    // Browser window state
+    const [showBrowserWindow, setShowBrowserWindow] = useState(false);
+    const [browserData, setBrowserData] = useState({ image: null, logs: [] });
+
+    // Sketch Converter window state
+    const [showSketchConverter, setShowSketchConverter] = useState(false);
+
+    // Fitness Gaming window state
+    const [showFitnessGaming, setShowFitnessGaming] = useState(false);
+
+    // Performance Monitor window state
+    const [showPerformanceMonitor, setShowPerformanceMonitor] = useState(false);
+
+    // AR Overlay window state
+    const [showAROverlay, setShowAROverlay] = useState(false);
+
+    // Hand Tracking Canvas window state
+    const [showHandTrackingCanvas, setShowHandTrackingCanvas] = useState(false);
+
+    // Voice Command System window state
+    const [showVoiceCommandSystem, setShowVoiceCommandSystem] = useState(false);
+
+    // AI Form Analyzer window state
+    const [showAIFormAnalyzer, setShowAIFormAnalyzer] = useState(false);
+
     const [currentTime, setCurrentTime] = useState(new Date()); // Live clock
     const [isInitializing, setIsInitializing] = useState(true); // Jarvis boot sequence
 
@@ -85,6 +148,7 @@ function App() {
     // RESTORED STATE
     const [aiAudioData, setAiAudioData] = useState(new Array(64).fill(0));
     const [micAudioData, setMicAudioData] = useState(new Array(32).fill(0));
+    const [audioLevel, setAudioLevel] = useState(0);
     const [fps, setFps] = useState(0);
 
     // Device states - microphones, speakers, webcams
@@ -99,6 +163,10 @@ function App() {
     const [showSettings, setShowSettings] = useState(false);
     const [currentProject, setCurrentProject] = useState('default');
 
+    // Workout Tracker State
+    const [showWorkoutTracker, setShowWorkoutTracker] = useState(false);
+    const [workoutExercise, setWorkoutExercise] = useState('pushups');
+
     // Modular Mode State
     const [isModularMode, setIsModularMode] = useState(false);
     const [elementPositions, setElementPositions] = useState({
@@ -107,8 +175,13 @@ function App() {
         chat: { x: window.innerWidth / 2, y: window.innerHeight / 2 + 100 },
         cad: { x: window.innerWidth / 2 + 300, y: window.innerHeight / 2 },
         browser: { x: window.innerWidth / 2 - 300, y: window.innerHeight / 2 },
-        kasa: { x: window.innerWidth / 2 + 350, y: window.innerHeight / 2 - 100 },
-        printer: { x: window.innerWidth / 2 - 350, y: window.innerHeight / 2 - 100 },
+        sketchConverter: { x: window.innerWidth / 2, y: window.innerHeight / 2 },
+        fitnessGaming: { x: window.innerWidth / 2 - 200, y: window.innerHeight / 2 },
+        performanceMonitor: { x: window.innerWidth / 2 + 200, y: window.innerHeight / 2 - 100 },
+        arOverlay: { x: window.innerWidth / 2 - 100, y: window.innerHeight / 2 - 100 },
+        handTrackingCanvas: { x: window.innerWidth / 2 - 300, y: window.innerHeight / 2 - 100 },
+        voiceCommandSystem: { x: window.innerWidth / 2, y: window.innerHeight / 2 - 50 },
+        aiFormAnalyzer: { x: window.innerWidth / 2, y: window.innerHeight / 2 + 100 },
         tools: { x: window.innerWidth / 2, y: window.innerHeight - 100 } // Fixed bottom OFFSET
     });
 
@@ -119,31 +192,41 @@ function App() {
         cad: { w: 400, h: 400 },
         browser: { w: 550, h: 380 },
         video: { w: 320, h: 180 },
-        kasa: { w: 300, h: 380 }, // Approx
-        printer: { w: 380, h: 380 } // Approx
+        sketchConverter: { w: 600, h: 500 },
+        fitnessGaming: { w: 800, h: 600 },
+        performanceMonitor: { w: 700, h: 500 },
+        arOverlay: { w: 800, h: 600 },
+        voiceCommandSystem: { w: 900, h: 650 },
+        aiFormAnalyzer: { w: 900, h: 650 }
     });
     const [activeDragElement, setActiveDragElement] = useState(null);
 
     // Z-Index Stacking Order (last element = highest z-index)
     const [zIndexOrder, setZIndexOrder] = useState([
-        'visualizer', 'chat', 'tools', 'video', 'cad', 'browser', 'kasa', 'printer'
+        'visualizer', 'chat', 'tools', 'video', 'cad', 'browser', 'sketchConverter', 'fitnessGaming', 'performanceMonitor', 'arOverlay', 'aiFormAnalyzer', 'handTrackingCanvas', 'voiceCommandSystem'
     ]);
 
     // Hand Control State
     const [cursorPos, setCursorPos] = useState({ x: 0, y: 0 });
     const [isPinching, setIsPinching] = useState(false);
     const [isHandTrackingEnabled, setIsHandTrackingEnabled] = useState(false); // DEFAULT OFF
+    const [isGlobalHandMode, setIsGlobalHandMode] = useState(false); // Global desktop clicks
     const [handTrackingPerformance, setHandTrackingPerformance] = useState('balanced'); // 'performance', 'balanced', 'quality'
     const [handDetected, setHandDetected] = useState(false); // Track if hand is currently detected
     const [cursorSensitivity, setCursorSensitivity] = useState(2.0);
     const [isCameraFlipped, setIsCameraFlipped] = useState(false); // Gesture control camera flip
 
+    // Local AI (Ollama) toggle for typed chat
+    const [localAiEnabled, setLocalAiEnabled] = useState(() => localStorage.getItem('local_ai_enabled') === 'true');
+
     // Refs for Loop Access (Avoiding Closure Staleness)
     const isHandTrackingEnabledRef = useRef(false); // DEFAULT OFF
+    const isGlobalHandModeRef = useRef(false);
     const cursorSensitivityRef = useRef(2.0);
     const isCameraFlippedRef = useRef(false);
     const handLandmarksRef = useRef(null); // Store latest hand landmarks for skeleton drawing
     const handLandmarkerRef = useRef(null);
+    const handLandmarkerInitPromiseRef = useRef(null);
     const cursorTrailRef = useRef([]); // Stores last N positions for trail
     const [ripples, setRipples] = useState([]); // Visual ripples on click
 
@@ -175,6 +258,14 @@ function App() {
     const smoothedCursorPosRef = useRef({ x: 0, y: 0 });
     const snapStateRef = useRef({ isSnapped: false, element: null, snapPos: { x: 0, y: 0 } });
 
+    // Performance throttles for hand-tracking UI updates
+    const lastCursorRenderMsRef = useRef(0);
+    const lastSnapScanMsRef = useRef(0);
+    const cursorPosRef = useRef({ x: 0, y: 0 });
+    const handDetectedRef = useRef(false);
+    const isPinchingRef = useRef(false);
+    const isFistingRef = useRef({ isFisting: false }); // Track closed-fist state
+
     // Mouse Drag Refs
     const dragOffsetRef = useRef({ x: 0, y: 0 });
     const isDraggingRef = useRef(false);
@@ -184,10 +275,15 @@ function App() {
         isModularModeRef.current = isModularMode;
         elementPositionsRef.current = elementPositions;
         isHandTrackingEnabledRef.current = isHandTrackingEnabled;
+        isGlobalHandModeRef.current = isGlobalHandMode;
         cursorSensitivityRef.current = cursorSensitivity;
         isCameraFlippedRef.current = isCameraFlipped;
         console.log("[Ref Sync] Camera flipped ref updated to:", isCameraFlipped);
-    }, [isModularMode, elementPositions, isHandTrackingEnabled, cursorSensitivity, isCameraFlipped]);
+    }, [isModularMode, elementPositions, isHandTrackingEnabled, isGlobalHandMode, cursorSensitivity, isCameraFlipped]);
+
+    useEffect(() => {
+        localStorage.setItem('local_ai_enabled', localAiEnabled);
+    }, [localAiEnabled]);
 
     // Live Clock Update
     useEffect(() => {
@@ -321,9 +417,6 @@ function App() {
             hasAutoConnectedRef.current = true;
 
             // Initialize all systems
-            socket.emit('discover_kasa');
-            socket.emit('discover_printers');
-
             // Connect to voice system immediately
             const timer = setTimeout(() => {
                 const index = micDevices.findIndex(d => d.deviceId === selectedMicId);
@@ -350,8 +443,6 @@ function App() {
 
                     // Add contextual information
                     const features = [];
-                    if (kasaDevices.length > 0) features.push(`${kasaDevices.length} smart device${kasaDevices.length > 1 ? 's' : ''}`);
-                    if (printerCount > 0) features.push(`${printerCount} 3D printer${printerCount > 1 ? 's' : ''}`);
 
                     if (features.length > 0) {
                         statusMessage += `I have detected ${', '.join(features)} at your disposal. `;
@@ -369,10 +460,31 @@ function App() {
         socket.on('connect', () => {
             setStatus('Connected');
             setSocketConnected(true);
+            console.log('[Socket] Connected to backend');
             socket.emit('get_settings');
         });
         socket.on('disconnect', () => {
             setStatus('Disconnected');
+            setSocketConnected(false);
+            console.log('[Socket] Disconnected from backend');
+        });
+        socket.on('connect_error', (error) => {
+            console.error('[Socket] Connection error:', error);
+            setStatus('Connection Error');
+            setSocketConnected(false);
+        });
+        socket.on('reconnect', (attemptNumber) => {
+            console.log(`[Socket] Reconnected after ${attemptNumber} attempts`);
+            setStatus('Connected');
+            setSocketConnected(true);
+        });
+        socket.on('reconnect_attempt', (attemptNumber) => {
+            console.log(`[Socket] Reconnection attempt ${attemptNumber}`);
+            setStatus('Reconnecting...');
+        });
+        socket.on('reconnect_failed', () => {
+            console.error('[Socket] Failed to reconnect');
+            setStatus('Connection Failed');
             setSocketConnected(false);
         });
         socket.on('status', (data) => {
@@ -386,108 +498,73 @@ function App() {
         });
         socket.on('audio_data', (data) => {
             setAiAudioData(data.data);
+            // Extract audio level from the data (assuming it's the first value)
+            if (data.data && data.data.length > 0) {
+                setAudioLevel(data.data[0]); // Use first audio sample as level
+            }
         });
         socket.on('auth_status', (data) => {
             console.log("Auth Status:", data);
-            setIsAuthenticated(data.authenticated);
-            if (data.authenticated) {
-                // If authenticated, hide lock screen with animation (handled by component if visible)
-                // But simpler: just hide it
-                // Actually, wait for animation if it WAS visible.
-                // For now, let's just assume if authenticated -> hide
-                // But we want the component to invoke onAnimationComplete.
-                // If we are starting up (and face auth disabled), we want it FALSE immediately.
-                if (!isLockScreenVisible) {
-                    // Do nothing, already hidden
-                }
-            } else {
-                // If NOT authenticated, show lock screen
-                setIsLockScreenVisible(true);
-            }
+            const authed = !!(data && data.authenticated);
+            setIsAuthenticated(true);
+            setIsLockScreenVisible(false);
         });
 
         socket.on('settings', (settings) => {
             console.log("[Settings] Received:", settings);
-            if (settings && typeof settings.face_auth_enabled !== 'undefined') {
-                setFaceAuthEnabled(settings.face_auth_enabled);
-                localStorage.setItem('face_auth_enabled', settings.face_auth_enabled);
+            if (!settings) return;
+
+            if (typeof settings.face_auth_enabled !== 'undefined') {
+                setFaceAuthEnabled(false);
+                localStorage.setItem('face_auth_enabled', 'false');
+                setIsLockScreenVisible(false);
             }
+
             if (typeof settings.camera_flipped !== 'undefined') {
-                console.log("[Settings] Camera flip set to:", settings.camera_flipped);
                 setIsCameraFlipped(settings.camera_flipped);
             }
-        });
-        socket.on('error', (data) => {
-            console.error("Socket Error:", data);
-            addMessage('System', `Error: ${data.msg}`);
-        });
-        socket.on('cad_data', (data) => {
-            console.log("Received CAD Data:", data);
-            setCadData(data);
-            setCadThoughts(''); // Clear thoughts when generation complete
-            setShowCadWindow(true); // Open window when data arrives
-            // Auto-show the window if it's hidden, clamped to viewport
-            if (!elementPositions.cad) {
-                const size = { w: 400, h: 400 };
-                const clamped = clampToViewport({ x: window.innerWidth / 2 + 150, y: window.innerHeight / 2 }, size);
-                setElementPositions(prev => ({
-                    ...prev,
-                    cad: clamped
-                }));
+
+            if (typeof settings.local_ai_enabled !== 'undefined') {
+                setLocalAiEnabled(settings.local_ai_enabled);
             }
-        });
-        socket.on('cad_status', (data) => {
-            console.log("Received CAD Status:", data);
-            // Extract retry info from extended payload
-            if (data.attempt) {
-                setCadRetryInfo({
-                    attempt: data.attempt,
-                    maxAttempts: data.max_attempts || 3,
-                    error: data.error
-                });
-            }
-            if (data.status === 'generating' || data.status === 'retrying') {
-                setCadData({ format: 'loading' });
-                setShowCadWindow(true);
-                if (data.status === 'generating' && data.attempt === 1) {
-                    setCadThoughts(''); // Clear previous thoughts for new generation
-                }
-                // Auto-show the window, clamped to viewport
-                if (!elementPositions.cad) {
-                    const size = { w: 400, h: 400 };
-                    const clamped = clampToViewport({ x: window.innerWidth / 2 + 150, y: window.innerHeight / 2 }, size);
-                    setElementPositions(prev => ({
-                        ...prev,
-                        cad: clamped
-                    }));
-                }
-            } else if (data.status === 'failed') {
-                // Keep loading state but show error
-                setCadData({ format: 'loading' });
-            }
-        });
-        socket.on('cad_thought', (data) => {
-            // Append streaming thought text
-            setCadThoughts(prev => prev + data.text);
-        });
-        socket.on('browser_frame', (data) => {
-            setBrowserData(prev => ({
-                image: data.image,
-                logs: [...prev.logs, data.log].filter(l => l).slice(-50) // Keep last 50 logs
-            }));
-            setShowBrowserWindow(true);
-            // Auto-show browser window if hidden, clamped to viewport
-            if (!elementPositions.browser) {
-                const size = { w: 550, h: 380 };
-                const clamped = clampToViewport({ x: window.innerWidth / 2 - 200, y: window.innerHeight / 2 }, size);
-                setElementPositions(prev => ({
-                    ...prev,
-                    browser: clamped
-                }));
+
+            if (settings.tool_permissions) {
+                console.log("[Settings] Tool permissions updated:", settings.tool_permissions);
             }
         });
 
-        // Handle streaming transcription
+        // CAD data payload (STL/base64/etc)
+        socket.on('cad_data', (data) => {
+            console.log("Received CAD Data:", data?.format);
+            setCadData(data);
+            setCadThoughts('');
+            setShowCadWindow(true);
+        });
+
+        // CAD status / retry info
+        socket.on('cad_status', (data) => {
+            console.log("Received CAD Status:", data);
+            if (data && typeof data === 'object') {
+                setCadRetryInfo(data);
+            }
+        });
+
+        // Streaming CAD thoughts
+        socket.on('cad_thought', (data) => {
+            if (data && data.text) {
+                setCadThoughts(prev => prev + data.text);
+            }
+        });
+
+        // Browser agent frames/logs
+        socket.on('browser_frame', (data) => {
+            setBrowserData({
+                image: data?.image || null,
+                logs: data?.log || data?.logs || []
+            });
+            setShowBrowserWindow(true);
+        });
+
         socket.on('transcription', (data) => {
             setMessages(prev => {
                 const lastMsg = prev[prev.length - 1];
@@ -519,75 +596,12 @@ function App() {
             setConfirmationRequest(data);
         });
 
-        // Handle Print Window Request (from CadWindow)
-        socket.on('request_print_window', () => {
-            setShowPrinterWindow(true);
-            const size = { w: 380, h: 380 };
-            const clamped = clampToViewport({ x: window.innerWidth / 2, y: window.innerHeight / 2 }, size);
-            setElementPositions(prev => ({
-                ...prev,
-                printer: clamped
-            }));
-        });
-
-        // Kasa Devices
-        socket.on('kasa_devices', (devices) => {
-            console.log("Kasa Devices:", devices);
-            setKasaDevices(devices);
-        });
-
-        socket.on('kasa_update', (data) => {
-            setKasaDevices(prev => prev.map(d => {
-                if (d.ip === data.ip) {
-                    // Update only fields that are not null/undefined
-                    return {
-                        ...d,
-                        is_on: data.is_on !== null ? data.is_on : d.is_on,
-                        brightness: data.brightness !== null ? data.brightness : d.brightness
-                    };
-                }
-                return d;
-            }));
-        });
-
-        socket.on('project_update', (data) => {
-            console.log("Project Update:", data.project);
-            setCurrentProject(data.project);
-            addMessage('System', `Switched to project: ${data.project}`);
-        });
-
-        // Track printer count for toolbar display
-        socket.on('printer_list', (list) => {
-            console.log('[PRINTERS] Count:', list.length);
-            setPrinterCount(list.length);
-        });
-
-        // Slicing progress for top toolbar
-        socket.on('slicing_progress', (data) => {
-            console.log('[SLICING] Progress:', data);
-            setSlicingStatus({
-                active: data.percent < 100,
-                percent: data.percent,
-                message: data.message
-            });
-        });
-
-        // Print status for top toolbar - track active prints
-        socket.on('print_status_update', (data) => {
-            console.log('[PRINT STATUS]', data);
-            // Only show in toolbar if actively printing
-            if (data.state && data.state.toLowerCase().includes('print')) {
-                setActivePrintStatus({
-                    printer: data.printer,
-                    progress_percent: data.progress_percent,
-                    time_elapsed: data.time_elapsed,
-                    state: data.state
-                });
-            } else if (data.state && (data.state.toLowerCase() === 'idle' || data.state.toLowerCase() === 'standby' || data.state.toLowerCase() === 'complete')) {
-                // Clear if print finished or idle
-                setActivePrintStatus(null);
+        socket.on('error', (data) => {
+            if (data && data.msg) {
+                addMessage('System', data.msg);
             }
         });
+
 
 
 
@@ -633,11 +647,19 @@ function App() {
 
                 // Check camera permissions first
                 console.log("Checking camera permissions...");
-                const permissionStatus = await navigator.permissions.query({ name: 'camera' });
-                if (permissionStatus.state === 'denied') {
-                    throw new Error("Camera permission denied. Please allow camera access in your browser settings.");
+                try {
+                    if (navigator.permissions && navigator.permissions.query) {
+                        const permissionStatus = await navigator.permissions.query({ name: 'camera' });
+                        if (permissionStatus && permissionStatus.state === 'denied') {
+                            throw new Error("Camera permission denied. Please allow camera access in your browser settings.");
+                        }
+                        console.log("Camera permission state:", permissionStatus?.state);
+                    } else {
+                        console.log("Permissions API not available; skipping explicit camera permission query.");
+                    }
+                } catch (permErr) {
+                    console.warn("Camera permission query failed; continuing and letting getUserMedia prompt if needed:", permErr?.message);
                 }
-                console.log("Camera permission granted:", permissionStatus.state);
 
                 // 1. Verify Model File
                 console.log("Fetching model file...");
@@ -659,7 +681,7 @@ function App() {
                 try {
                     handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
                         baseOptions: {
-                            modelAssetPath: `/hand_landmarker.task`,
+                            modelAssetPath: `./hand_landmarker.task`,
                             delegate: "GPU" // Enable GPU acceleration
                         },
                         runningMode: "VIDEO",
@@ -671,7 +693,7 @@ function App() {
                     try {
                         handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
                             baseOptions: {
-                                modelAssetPath: `/hand_landmarker.task`,
+                                modelAssetPath: `./hand_landmarker.task`,
                                 delegate: "CPU" // Fallback to CPU
                             },
                             runningMode: "VIDEO",
@@ -709,7 +731,7 @@ function App() {
                 }
             }
         };
-        initHandLandmarker();
+        handLandmarkerInitPromiseRef.current = initHandLandmarker();
 
         return () => {
             socket.off('connect');
@@ -722,10 +744,6 @@ function App() {
             socket.off('browser_frame');
             socket.off('transcription');
             socket.off('tool_confirmation_request');
-            socket.off('kasa_devices');
-            socket.off('printer_list');
-            socket.off('slicing_progress');
-            socket.off('print_status_update');
             socket.off('error');
 
             stopMicVisualizer();
@@ -910,24 +928,33 @@ function App() {
         // Use Ref for toggle check - throttle based on performance setting
         if (isHandTrackingEnabledRef.current && handLandmarkerRef.current && videoRef.current.currentTime !== lastVideoTimeRef.current && frameCountRef.current % frameSkipRate === 0) {
             lastVideoTimeRef.current = videoRef.current.currentTime;
-            const results = handLandmarkerRef.current.detectForVideo(videoRef.current, startTimeMs);
+            let results;
+            try {
+                results = handLandmarkerRef.current.detectForVideo(videoRef.current, startTimeMs);
+            } catch (e) {
+                console.warn("Hand tracking detectForVideo failed:", e?.message);
+                results = null;
+            }
 
             // Log every 100 frames to confirm loop is running
             if (frameCountRef.current % 100 === 0) {
-                console.log("Tracking loop running... Last result:", results.landmarks.length > 0 ? "Hand Found" : "No Hand");
+                console.log("Tracking loop running... Last result:", results?.landmarks?.length > 0 ? "Hand Found" : "No Hand");
             }
 
-            if (results.landmarks && results.landmarks.length > 0) {
+            if (results && results.landmarks && results.landmarks.length > 0) {
                 const landmarks = results.landmarks[0];
 
                 // Store landmarks for skeleton drawing
                 handLandmarksRef.current = landmarks;
-                setHandDetected(true);
+                if (!handDetectedRef.current) {
+                    handDetectedRef.current = true;
+                    setHandDetected(true);
+                }
 
                 // Log on first detection
-                if (cursorPos.x === 0 && cursorPos.y === 0) {
+                if (cursorPosRef.current.x === 0 && cursorPosRef.current.y === 0) {
                     console.log("First hand detection!", landmarks);
-                    addMessage('System', 'Hand detected! Move your index finger to control the cursor. Pinch thumb and index finger to click.');
+                    addMessage('System', 'Hand detected! Move your index finger to control the cursor. Pinch thumb and index finger OR make a closed fist to click.');
                 }
 
                 // Index Finger Tip (8)
@@ -992,42 +1019,56 @@ function App() {
                 } else {
                     // Check if we should snap
                     // Find all interactive elements
-                    const targets = Array.from(document.querySelectorAll('button, input, select, .draggable'));
-                    let closest = null;
-                    let minDist = Infinity;
+                    const nowMs = performance.now();
+                    if (nowMs - lastSnapScanMsRef.current >= 100) {
+                        lastSnapScanMsRef.current = nowMs;
 
-                    for (const el of targets) {
-                        const rect = el.getBoundingClientRect();
-                        const centerX = rect.left + rect.width / 2;
-                        const centerY = rect.top + rect.height / 2;
-                        const dist = Math.sqrt(Math.pow(finalX - centerX, 2) + Math.pow(finalY - centerY, 2));
+                        const targets = Array.from(document.querySelectorAll('button, input, select, .draggable'));
+                        let closest = null;
+                        let minDist = Infinity;
 
-                        if (dist < minDist) {
-                            minDist = dist;
-                            closest = { el, centerX, centerY };
+                        for (const el of targets) {
+                            const rect = el.getBoundingClientRect();
+                            const centerX = rect.left + rect.width / 2;
+                            const centerY = rect.top + rect.height / 2;
+                            const dist = Math.sqrt(Math.pow(finalX - centerX, 2) + Math.pow(finalY - centerY, 2));
+
+                            if (dist < minDist) {
+                                minDist = dist;
+                                closest = { el, centerX, centerY };
+                            }
                         }
-                    }
 
-                    if (closest && minDist < SNAP_THRESHOLD) {
-                        snapStateRef.current = {
-                            isSnapped: true,
-                            element: closest.el,
-                            snapPos: { x: closest.centerX, y: closest.centerY }
-                        };
-                        finalX = closest.centerX;
-                        finalY = closest.centerY;
+                        if (closest && minDist < SNAP_THRESHOLD) {
+                            snapStateRef.current = {
+                                isSnapped: true,
+                                element: closest.el,
+                                snapPos: { x: closest.centerX, y: closest.centerY }
+                            };
+                            finalX = closest.centerX;
+                            finalY = closest.centerY;
 
-                        // SNAP HIGHLIGHT Logic
-                        closest.el.classList.add('snap-highlight');
-                        // Add some inline style for the glow if class isn't enough (using imperative for speed)
-                        closest.el.style.boxShadow = '0 0 20px rgba(239, 68, 68, 0.6)';
-                        closest.el.style.backgroundColor = 'rgba(239, 68, 68, 0.2)';
-                        closest.el.style.borderColor = 'rgba(239, 68, 68, 1)';
+                            // SNAP HIGHLIGHT Logic
+                            closest.el.classList.add('snap-highlight');
+                            // Add some inline style for the glow if class isn't enough (using imperative for speed)
+                            closest.el.style.boxShadow = '0 0 20px rgba(239, 68, 68, 0.6)';
+                            closest.el.style.backgroundColor = 'rgba(239, 68, 68, 0.2)';
+                            closest.el.style.borderColor = 'rgba(239, 68, 68, 1)';
+                        }
+                    } else if (snapStateRef.current.isSnapped) {
+                        // Stay snapped if we snapped recently but are skipping scans
+                        finalX = snapStateRef.current.snapPos.x;
+                        finalY = snapStateRef.current.snapPos.y;
                     }
                 }
 
                 // Update Cursor Loop
-                setCursorPos({ x: finalX, y: finalY });
+                cursorPosRef.current = { x: finalX, y: finalY };
+                const renderNowMs = performance.now();
+                if (renderNowMs - lastCursorRenderMsRef.current >= 33) {
+                    lastCursorRenderMsRef.current = renderNowMs;
+                    setCursorPos({ x: finalX, y: finalY });
+                }
 
                 // Trail Logic: Removed per user request
 
@@ -1037,7 +1078,7 @@ function App() {
                 );
 
                 const isPinchNow = distance < 0.08; // Threshold (slightly more forgiving for laptop cameras)
-                if (isPinchNow && !isPinching) {
+                if (isPinchNow && !isPinchingRef.current) {
                     // Click Triggered
                     console.log("Click triggered at", finalX, finalY);
 
@@ -1054,7 +1095,61 @@ function App() {
                         }
                     }
                 }
-                setIsPinching(isPinchNow);
+                if (isPinchNow !== isPinchingRef.current) {
+                    isPinchingRef.current = isPinchNow;
+                    setIsPinching(isPinchNow);
+                }
+
+                // Closed Fist Click Detection
+                // Detects if all fingertips are below their MCPs (folded)
+                const isFingerFoldedForClick = (tipIdx, mcpIdx) => {
+                    const tip = landmarks[tipIdx];
+                    const mcp = landmarks[mcpIdx];
+                    return tip.y > mcp.y; // Folded if tip is lower (larger y) than MCP
+                };
+                const isClosedFist = isFingerFoldedForClick(8, 5) && isFingerFoldedForClick(12, 9) && isFingerFoldedForClick(16, 13) && isFingerFoldedForClick(20, 17);
+                // Track fist state to trigger on close only
+                if (!isFistingRef.current) isFistingRef.current = { isFisting: false };
+                if (isClosedFist && !isFistingRef.current.isFisting) {
+                    // Fist closed: trigger click
+                    console.log("Closed-fist click triggered at", finalX, finalY);
+                    if (isGlobalHandModeRef.current) {
+                        // Global desktop click via AutoHotkey bridge (OS-level)
+                        try {
+                            const { ipcRenderer } = window.require('electron');
+                            ipcRenderer.send('os-bridge-command', { type: 'click', x: finalX, y: finalY });
+                        } catch (e) {
+                            // Fallback: in-focus click simulation
+                            try {
+                                const { ipcRenderer } = window.require('electron');
+                                ipcRenderer.send('desktop-click', { x: finalX, y: finalY });
+                            } catch {
+                            }
+                        }
+                    } else {
+                        // In-app click
+                        const el = document.elementFromPoint(finalX, finalY);
+                        if (el) {
+                            const clickable = el.closest('button, input, a, [role="button"]');
+                            if (clickable && typeof clickable.click === 'function') {
+                                clickable.click();
+                            } else if (typeof el.click === 'function') {
+                                el.click();
+                            }
+                        }
+                    }
+                }
+                isFistingRef.current.isFisting = isClosedFist;
+
+                // Global cursor follow via AHK bridge (continuous move while hand detected)
+                if (isGlobalHandModeRef.current) {
+                    try {
+                        const { ipcRenderer } = window.require('electron');
+                        ipcRenderer.send('os-bridge-command', { type: 'move', x: finalX, y: finalY });
+                    } catch {
+                        // Silently fail if Electron unavailable
+                    }
+                }
 
                 // Fist Detection for Gesture-Based Dragging (Popup Windows Only)
                 // Detects if all fingers are folded (tips closer to wrist than MCPs)
@@ -1075,22 +1170,6 @@ function App() {
                 const wristNormX = Math.max(0, Math.min(1, (wristRawX - 0.5) * SENSITIVITY + 0.5));
                 const wristNormY = Math.max(0, Math.min(1, (wrist.y - 0.5) * SENSITIVITY + 0.5));
                 const wristScreenX = wristNormX * window.innerWidth;
-                const wristScreenY = wristNormY * window.innerHeight;
-
-                if (isFist) {
-                    if (!activeDragElementRef.current) {
-                        // Only check popup windows (draggable elements)
-                        const draggableElements = ['cad', 'browser', 'kasa', 'printer'];
-
-                        for (const id of draggableElements) {
-                            const el = document.getElementById(id);
-                            if (el) {
-                                const rect = el.getBoundingClientRect();
-                                // Use the cursor position from before fist was made for hit detection
-                                if (finalX >= rect.left && finalX <= rect.right && finalY >= rect.top && finalY <= rect.bottom) {
-                                    activeDragElementRef.current = id;
-                                    bringToFront(id);
-                                    // Lock the initial wrist position when starting drag
                                     lastWristPosRef.current = { x: wristScreenX, y: wristScreenY };
                                     break;
                                 }
@@ -1210,6 +1289,17 @@ function App() {
         }
     };
 
+    const ensureHandTrackingReady = async () => {
+        try {
+            if (handLandmarkerRef.current) return true;
+            if (!handLandmarkerInitPromiseRef.current) return false;
+            await handLandmarkerInitPromiseRef.current;
+            return !!handLandmarkerRef.current;
+        } catch (e) {
+            return false;
+        }
+    };
+
     // Test hand tracking function
     const testHandTracking = () => {
         if (!handLandmarkerRef.current) {
@@ -1255,9 +1345,17 @@ function App() {
         }
     };
 
+    const toggleGlobalHand = () => {
+        setIsGlobalHandMode(v => !v);
+    };
+
     const handleSend = (e) => {
         if (e.key === 'Enter' && inputValue.trim()) {
-            socket.emit('user_input', { text: inputValue });
+            if (localAiEnabled) {
+                socket.emit('ollama_chat', { text: inputValue });
+            } else {
+                socket.emit('user_input', { text: inputValue });
+            }
             addMessage('You', inputValue);
             setInputValue('');
         }
@@ -1336,7 +1434,7 @@ function App() {
 
             // Bounds Logic
             // Depends on anchor point.
-            // Visualizer, Tools, Cad, Browser, Kasa: translate(-50%, -50%) -> Center Anchor
+            // Visualizer, Tools, Cad, Browser, SketchConverter, FitnessGaming, PerformanceMonitor, AROverlay, AIFormAnalyzer: translate(-50%, -50%) -> Center Anchor
             // Chat: translate(-50%, 0) -> Top-Center Anchor
             // Video: Top-Left Anchor (default div)
 
@@ -1377,7 +1475,7 @@ function App() {
         console.log(`[MouseDrag] MouseDown on ${id}`, { target: e.target.tagName });
 
         // Fixed elements that should never be draggable (even in modular mode)
-        const fixedElements = ['visualizer', 'chat', 'video', 'tools'];
+        const fixedElements = ['visualizer', 'chat', 'video'];
         if (fixedElements.includes(id)) {
             console.log(`[MouseDrag] ${id} is a fixed element, not draggable`);
             return;
@@ -1487,17 +1585,6 @@ function App() {
     // Calculate Average Audio Amplitude for Background Pulse
     const audioAmp = aiAudioData.reduce((a, b) => a + b, 0) / aiAudioData.length / 255;
 
-    const toggleKasaWindow = () => {
-        if (!showKasaWindow) {
-            // Maybe trigger discover instantly?
-            if (kasaDevices.length === 0) socket.emit('discover_kasa');
-        }
-        setShowKasaWindow(!showKasaWindow);
-    };
-
-    const togglePrinterWindow = () => {
-        setShowPrinterWindow(!showPrinterWindow);
-    };
 
 
 
@@ -1591,20 +1678,6 @@ function App() {
                     {isVideoOn && (
                         <div className="text-[10px] text-green-500 border border-green-900 px-1 rounded ml-2">
                             FPS: {fps}
-                        </div>
-                    )}
-                    {/* Connected Printers Count */}
-                    {printerCount > 0 && (
-                        <div className="flex items-center gap-1.5 text-[10px] text-green-400 border border-green-500/30 bg-green-500/10 px-2 py-0.5 rounded ml-2">
-                            <Printer size={10} className="text-green-400" />
-                            <span>{printerCount} Printer{printerCount !== 1 ? 's' : ''}</span>
-                        </div>
-                    )}
-                    {/* Connected Smart Devices Count */}
-                    {kasaDevices.length > 0 && (
-                        <div className="flex items-center gap-1.5 text-[10px] text-yellow-400 border border-yellow-500/30 bg-yellow-500/10 px-2 py-0.5 rounded ml-2">
-                            <span>💡</span>
-                            <span>{kasaDevices.length} Device{kasaDevices.length !== 1 ? 's' : ''}</span>
                         </div>
                     )}
                 </div>
@@ -1723,6 +1796,8 @@ function App() {
                         setCursorSensitivity={setCursorSensitivity}
                         isCameraFlipped={isCameraFlipped}
                         setIsCameraFlipped={setIsCameraFlipped}
+                        localAiEnabled={localAiEnabled}
+                        setLocalAiEnabled={setLocalAiEnabled}
                         handleFileUpload={handleFileUpload}
                         onClose={() => setShowSettings(false)}
                     />
@@ -1805,7 +1880,68 @@ function App() {
                     </div>
                 )}
 
+                {/* Workout Tracker Overlay */}
+                {showWorkoutTracker && (
+                    <div
+                        className="absolute flex flex-col transition-all duration-200 
+                        backdrop-blur-xl bg-black/40 border border-white/10 shadow-2xl overflow-hidden rounded-2xl"
+                        style={{
+                            left: window.innerWidth / 2,
+                            top: window.innerHeight / 2,
+                            transform: 'translate(-50%, -50%)',
+                            width: 640,
+                            height: 600,
+                            pointerEvents: 'auto',
+                            zIndex: 1000
+                        }}
+                    >
+                        <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-10 pointer-events-none mix-blend-overlay z-10"></div>
+                        <div className="relative z-20 w-full h-full">
+                            <div className="flex justify-between items-center p-4 border-b border-white/10">
+                                <h3 className="text-white font-semibold">Workout Tracker</h3>
+                                <button
+                                    onClick={() => setShowWorkoutTracker(false)}
+                                    className="p-1 rounded hover:bg-white/10 text-white"
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+                            <div className="p-4">
+                                <div className="mb-4">
+                                    <label className="text-white text-sm mb-2 block">Exercise</label>
+                                    <select
+                                        value={workoutExercise}
+                                        onChange={(e) => setWorkoutExercise(e.target.value)}
+                                        className="w-full px-3 py-2 bg-black/50 border border-white/20 rounded-lg text-white"
+                                    >
+                                        <option value="pushups">Push-ups</option>
+                                        <option value="squats">Squats</option>
+                                        <option value="situps">Sit-ups</option>
+                                    </select>
+                                </div>
+                                <WorkoutTracker
+                                    isActive={showWorkoutTracker}
+                                    exerciseType={workoutExercise}
+                                    onRepComplete={(state) => console.log('Rep completed:', state)}
+                                />
+                            </div>
+                        </div>
+                    </div>
+                )}
 
+                {/* Visualizer */}
+                <Visualizer
+                    audioLevel={audioLevel}
+                    isHandDetected={handDetected}
+                    isHandTrackingEnabled={isHandTrackingEnabled}
+                    handLandmarks={handLandmarksRef.current}
+                    onHandDetected={setHandDetected}
+                    position={elementPositions.visualizer}
+                    width={elementSizes.visualizer.w}
+                    height={elementSizes.visualizer.h}
+                    showLabel={false}
+                />
+                
                 {/* Chat Module */}
                 <ChatModule
                     messages={messages}
@@ -1821,72 +1957,155 @@ function App() {
                 />
 
                 {/* Footer Controls / Tools Module */}
-                <div className="z-20 flex justify-center pb-10 pointer-events-none">
+                <div className="z-20 flex justify-center pb-10">
                     <ToolsModule
                         isConnected={isConnected}
                         isMuted={isMuted}
                         isVideoOn={isVideoOn}
                         isHandTrackingEnabled={isHandTrackingEnabled}
+                        isGlobalHandMode={isGlobalHandMode}
                         showSettings={showSettings}
                         onTogglePower={togglePower}
                         onToggleMute={toggleMute}
                         onToggleVideo={toggleVideo}
                         onToggleSettings={() => setShowSettings(!showSettings)}
-                        onToggleHand={() => {
+                        onToggleHand={async () => {
                             const newState = !isHandTrackingEnabled;
                             setIsHandTrackingEnabled(newState);
                             if (newState) {
-                                if (!handLandmarkerRef.current) {
-                                    addMessage('System', 'Initializing hand tracking... Please wait.');
-                                } else if (!isVideoOn) {
-                                    addMessage('System', 'Hand tracking enabled! Turn on camera to begin gesture control.');
-                                } else {
-                                    addMessage('System', 'Hand tracking enabled! Point your index finger at the camera to control the cursor.');
+                                addMessage('System', 'Initializing hand tracking... Please wait.');
+                                const ok = await ensureHandTrackingReady();
+                                if (!ok) {
+                                    addMessage('System', 'Hand tracking failed to initialize. Check console for model/camera errors.');
+                                    return;
                                 }
+
+                                if (!isVideoOnRef.current) {
+                                    await startVideo();
+                                }
+
+                                addMessage('System', 'Hand tracking enabled! Point your index finger at the camera to control the cursor.');
                             } else {
                                 addMessage('System', 'Hand tracking disabled.');
                                 setHandDetected(false);
                                 handLandmarksRef.current = null;
                             }
                         }}
-                        onToggleKasa={toggleKasaWindow}
-                        showKasaWindow={showKasaWindow}
-                        onTogglePrinter={togglePrinterWindow}
-                        showPrinterWindow={showPrinterWindow}
+                        onToggleGlobalHand={toggleGlobalHand}
                         onToggleCad={() => setShowCadWindow(!showCadWindow)}
                         showCadWindow={showCadWindow}
                         onToggleBrowser={() => setShowBrowserWindow(!showBrowserWindow)}
                         showBrowserWindow={showBrowserWindow}
+                        onToggleSketchConverter={() => setShowSketchConverter(!showSketchConverter)}
+                        showSketchConverter={showSketchConverter}
+                        onToggleFitnessGaming={() => setShowFitnessGaming(!showFitnessGaming)}
+                        showFitnessGaming={showFitnessGaming}
+                        onTogglePerformanceMonitor={() => setShowPerformanceMonitor(!showPerformanceMonitor)}
+                        showPerformanceMonitor={showPerformanceMonitor}
+                        onToggleAROverlay={() => setShowAROverlay(!showAROverlay)}
+                        showAROverlay={showAROverlay}
+                        onToggleHandTrackingCanvas={() => setShowHandTrackingCanvas(!showHandTrackingCanvas)}
+                        showHandTrackingCanvas={showHandTrackingCanvas}
+                        onToggleAIFormAnalyzer={() => setShowAIFormAnalyzer(!showAIFormAnalyzer)}
+                        showVoiceCommandSystem={showVoiceCommandSystem}
+                        showAIFormAnalyzer={showAIFormAnalyzer}
+                        onToggleWorkoutTracker={() => setShowWorkoutTracker(!showWorkoutTracker)}
+                        showWorkoutTracker={showWorkoutTracker}
                         activeDragElement={activeDragElement}
                         position={elementPositions.tools}
                         onMouseDown={(e) => handleMouseDown(e, 'tools')}
                     />
                 </div>
 
-                {/* Kasa Window */}
-                {showKasaWindow && (
-                    <KasaWindow
+
+                {/* Performance Monitor Window */}
+                {showPerformanceMonitor && (
+                    <PerformanceMonitor
                         socket={socket}
-                        position={elementPositions.kasa}
+                        onClose={() => setShowPerformanceMonitor(false)}
+                        position={elementPositions.performanceMonitor}
+                        onMouseDown={(e) => handleMouseDown(e, 'performanceMonitor')}
                         activeDragElement={activeDragElement}
                         setActiveDragElement={setActiveDragElement}
-                        devices={kasaDevices}
-                        onClose={() => setShowKasaWindow(false)}
-                        onMouseDown={(e) => handleMouseDown(e, 'kasa')}
-                        zIndex={getZIndex('kasa')}
+                        zIndex={getZIndex('performanceMonitor')}
                     />
                 )}
 
-                {/* Printer Window */}
-                {showPrinterWindow && (
-                    <PrinterWindow
+                {/* AR Overlay Window */}
+                {showAROverlay && (
+                    <AROverlay
                         socket={socket}
-                        onClose={() => setShowPrinterWindow(false)}
-                        position={elementPositions.printer}
-                        onMouseDown={(e) => handleMouseDown(e, 'printer')}
+                        onClose={() => setShowAROverlay(false)}
+                        position={elementPositions.arOverlay}
+                        onMouseDown={(e) => handleMouseDown(e, 'arOverlay')}
                         activeDragElement={activeDragElement}
                         setActiveDragElement={setActiveDragElement}
-                        zIndex={getZIndex('printer')}
+                        zIndex={getZIndex('arOverlay')}
+                    />
+                )}
+
+                {/* Hand Tracking Canvas Window */}
+                {showHandTrackingCanvas && (
+                    <HandTrackingCanvas
+                        socket={socket}
+                        onClose={() => setShowHandTrackingCanvas(false)}
+                        position={elementPositions.handTrackingCanvas}
+                        onMouseDown={(e) => handleMouseDown(e, 'handTrackingCanvas')}
+                        activeDragElement={activeDragElement}
+                        setActiveDragElement={setActiveDragElement}
+                        zIndex={getZIndex('handTrackingCanvas')}
+                    />
+                )}
+
+                {/* Voice Command System Window */}
+                {showVoiceCommandSystem && (
+                    <VoiceCommandSystem
+                        socket={socket}
+                        onClose={() => setShowVoiceCommandSystem(false)}
+                        position={elementPositions.voiceCommandSystem}
+                        onMouseDown={(e) => handleMouseDown(e, 'voiceCommandSystem')}
+                        activeDragElement={activeDragElement}
+                        setActiveDragElement={setActiveDragElement}
+                        zIndex={getZIndex('voiceCommandSystem')}
+                    />
+                )}
+
+                {/* AI Form Analyzer Window */}
+                {showAIFormAnalyzer && (
+                    <AIFormAnalyzer
+                        socket={socket}
+                        onClose={() => setShowAIFormAnalyzer(false)}
+                        position={elementPositions.aiFormAnalyzer}
+                        onMouseDown={(e) => handleMouseDown(e, 'aiFormAnalyzer')}
+                        activeDragElement={activeDragElement}
+                        setActiveDragElement={setActiveDragElement}
+                        zIndex={getZIndex('aiFormAnalyzer')}
+                    />
+                )}
+
+                {/* Fitness Gaming Window */}
+                {showFitnessGaming && (
+                    <FitnessGaming
+                        socket={socket}
+                        onClose={() => setShowFitnessGaming(false)}
+                        position={elementPositions.fitnessGaming}
+                        onMouseDown={(e) => handleMouseDown(e, 'fitnessGaming')}
+                        activeDragElement={activeDragElement}
+                        setActiveDragElement={setActiveDragElement}
+                        zIndex={getZIndex('fitnessGaming')}
+                    />
+                )}
+
+                {/* Sketch Converter Window */}
+                {showSketchConverter && (
+                    <SketchConverter
+                        socket={socket}
+                        onClose={() => setShowSketchConverter(false)}
+                        position={elementPositions.sketchConverter}
+                        onMouseDown={(e) => handleMouseDown(e, 'sketchConverter')}
+                        activeDragElement={activeDragElement}
+                        setActiveDragElement={setActiveDragElement}
+                        zIndex={getZIndex('sketchConverter')}
                     />
                 )}
 

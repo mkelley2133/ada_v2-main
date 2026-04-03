@@ -10,9 +10,9 @@ from typing import List, Optional
 load_dotenv()
 
 class OllamaCadAgent:
-    def __init__(self, on_thought=None, on_status=None, model="codellama"):
+    def __init__(self, on_thought=None, on_status=None, model=None):
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        self.model = model  # Default to codellama for code generation
+        self.model = model or os.getenv("OLLAMA_CAD_MODEL", "qwen2.5-coder:7b")
         self.on_thought = on_thought
         self.on_status = on_status
 

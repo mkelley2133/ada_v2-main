@@ -33,6 +33,8 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
     const [prompt, setPrompt] = useState("");
     const [isSending, setIsSending] = useState(false);
     const [showBlenderWindow, setShowBlenderWindow] = useState(false);
+    const [codePreview, setCodePreview] = useState(null); // { code, raw_content }
+    const [error, setError] = useState(null);
     const thoughtsEndRef = useRef(null);
 
     // Debug log
@@ -40,16 +42,23 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
         if (data) console.log("CadWindow Data:", data.format);
     }, [data]);
 
+    // Error boundary for 3D rendering
+    const [renderError, setRenderError] = useState(null);
+
     // Listen for generated code events
     useEffect(() => {
         if (!socket) return;
 
-        // No longer listening for cad_code_generated since we don't show confirmation
+        const onCodeGenerated = (result) => {
+            console.log("[CadWindow] Code generated:", result);
+            setCodePreview(result);
+            setIsSending(false);
+        };
+
+        socket.on('cad_code_generated', onCodeGenerated);
 
         return () => {
-            if (socket) {
-                socket.off('cad_code_generated');
-            }
+            socket.off('cad_code_generated', onCodeGenerated);
         };
     }, [socket]);
 
@@ -64,7 +73,6 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
         if (!data || data.format !== 'stl' || !data.data) return null;
 
         try {
-            // Convert Base64 to ArrayBuffer
             const byteCharacters = atob(data.data);
             const byteNumbers = new Array(byteCharacters.length);
             for (let i = 0; i < byteCharacters.length; i++) {
@@ -76,9 +84,11 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
             const loader = new STLLoader();
             const geom = loader.parse(byteArray.buffer);
             geom.center(); // Optional: Center the geometry
+            setRenderError(null); // Clear any previous errors
             return geom;
         } catch (e) {
             console.error("Failed to decode/parse STL:", e);
+            setRenderError("Failed to load 3D model: " + e.message);
             return null;
         }
     }, [data]);
@@ -169,41 +179,25 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
                         BLENDER
                     </button>
                 )}
+                <button
+                    onClick={() => {
+                        // Request code preview for the current prompt (showCode=true)
+                        if (socket && prompt.trim()) {
+                            const isIterate = !!data;
+                            if (isIterate) {
+                                socket.emit('iterate_cad', { prompt, showCode: true });
+                            } else {
+                                socket.emit('generate_cad', { prompt, showCode: true });
+                            }
+                            setIsSending(true);
+                        }
+                    }}
+                    disabled={isSending || !prompt.trim()}
+                    className="bg-purple-500/20 hover:bg-purple-500/50 text-purple-400 text-xs px-2 py-1 rounded border border-purple-500/30 backdrop-blur-sm disabled:opacity-50"
+                >
+                    SHOW CODE
+                </button>
             </div>
-
-            {/* Code Confirmation Overlay */}
-            {showCodeConfirmation && (
-                <div className="absolute inset-0 z-30 bg-gray-900 flex items-center justify-center p-4">
-                    <div className="bg-gray-800 border border-yellow-500/50 rounded p-4 w-full max-w-4xl max-h-[80vh] pointer-events-auto shadow-[0_0_20px_rgba(234,179,8,0.2)] flex flex-col">
-                        <h4 className="text-yellow-400 text-sm mb-2 font-mono">
-                            Confirm Generated CAD Code
-                        </h4>
-                        <div className="flex-1 overflow-auto mb-4">
-                            <pre className="bg-gray-900 border border-gray-700 rounded p-3 text-green-400 text-xs font-mono whitespace-pre-wrap max-h-96 overflow-auto">
-                                {generatedCode}
-                            </pre>
-                        </div>
-                        <div className="flex justify-between items-center text-xs text-gray-400 mb-3">
-                            <span>Review the generated code before execution</span>
-                            <span>{generatedCode.length} characters</span>
-                        </div>
-                        <div className="flex justify-end gap-2">
-                            <button
-                                onClick={handleRejectCode}
-                                className="bg-red-600 hover:bg-red-500 text-white text-xs px-3 py-1 rounded"
-                            >
-                                Reject & Regenerate
-                            </button>
-                            <button
-                                onClick={handleConfirmCode}
-                                className="bg-green-600 hover:bg-green-500 text-white text-xs px-3 py-1 rounded"
-                            >
-                                Execute Code
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
 
             {/* Iteration / Generation Overlay */}
             {/* Show if iterating OR if no data exists (and not loading) */}
@@ -248,20 +242,26 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
                 </div>
             )}
 
-            <Canvas shadows camera={{ position: [4, 4, 4], fov: 45 }}>
+            <Canvas
+                dpr={[1, 1.25]}
+                gl={{ antialias: false, powerPreference: 'low-power' }}
+                shadows={false}
+                camera={{ position: [4, 4, 4], fov: 45 }}
+            >
                 <color attach="background" args={['#101010']} />
 
-                <Stage environment="city" intensity={0.5}>
-                    {data?.format === 'loading' ? (
-                        <LoadingCube />
-                    ) : (
-                        geometry && (
-                            <Center>
-                                <GeometryModel geometry={geometry} />
-                            </Center>
-                        )
-                    )}
-                </Stage>
+                <ambientLight intensity={0.6} />
+                <directionalLight position={[5, 8, 5]} intensity={0.9} />
+
+                {data?.format === 'loading' ? (
+                    <LoadingCube />
+                ) : (
+                    geometry && (
+                        <Center>
+                            <GeometryModel geometry={geometry} />
+                        </Center>
+                    )
+                )}
 
                 <OrbitControls autoRotate={!isIterating} autoRotateSpeed={1} makeDefault />
             </Canvas>
@@ -295,6 +295,37 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
             <div className="absolute bottom-2 left-2 text-[10px] text-red-500/50 font-mono tracking-widest pointer-events-none">
                 CAD_ENGINE_V2: {data?.format?.toUpperCase() || "READY"}
             </div>
+
+            {/* Code Preview Modal */}
+            {codePreview && (
+                <div className="absolute inset-0 z-30 bg-black/90 flex items-center justify-center p-4">
+                    <div className="bg-gray-900 border border-purple-500/50 rounded p-4 w-full max-w-2xl max-h-[80vh] flex flex-col shadow-[0_0_20px_rgba(168,85,247,0.2)]">
+                        <div className="flex items-center justify-between mb-2">
+                            <h4 className="text-purple-400 text-sm font-mono">Generated Code</h4>
+                            <button
+                                onClick={() => setCodePreview(null)}
+                                className="text-gray-400 hover:text-white text-xs px-2 py-1"
+                            >
+                                CLOSE
+                            </button>
+                        </div>
+                        <pre className="flex-1 bg-gray-950 border border-gray-700 rounded p-3 text-xs text-green-300 font-mono overflow-auto whitespace-pre-wrap leading-relaxed scrollbar-thin scrollbar-thumb-purple-500/30">
+                            {codePreview.code || codePreview.raw_content}
+                        </pre>
+                        <div className="flex justify-end gap-2 mt-2">
+                            <button
+                                onClick={() => {
+                                    navigator.clipboard.writeText(codePreview.code || codePreview.raw_content);
+                                    alert("Code copied to clipboard!");
+                                }}
+                                className="bg-purple-600 hover:bg-purple-500 text-white text-xs px-3 py-1 rounded"
+                            >
+                                COPY
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

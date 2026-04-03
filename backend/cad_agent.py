@@ -185,7 +185,7 @@ export_stl(result_part, 'output.stl')
                                             'parts': [type('MockPart', (), {
                                                 'text': f"```python\n{script}\n```",
                                                 'thought': False
-                                            })]()
+                                            })]
                                         })()
                                     })()]
                                 })()
@@ -211,32 +211,39 @@ export_stl(result_part, 'output.stl')
                 # Blender generates STL directly
                 stl_path = await self.agent.generate_cad(prompt, output_dir=output_dir)
                 print(f"[CadAgent DEBUG] [SUCCESS] Blender STL generated: {stl_path}")
-                return stl_path
+                if not stl_path or not os.path.exists(stl_path):
+                    raise Exception("Blender CAD generation returned no STL path")
+
+                with open(stl_path, "rb") as f:
+                    stl_data = f.read()
+                import base64
+                b64_stl = base64.b64encode(stl_data).decode('utf-8')
+
+                return {
+                    "format": "stl",
+                    "data": b64_stl,
+                    "file_path": stl_path
+                }
 
             except Exception as e:
                 print(f"[CadAgent DEBUG] [ERR] Blender generation failed: {e}")
                 raise e
         elif self.use_ollama:
             try:
-                script_content = await self.agent.generate_cad(prompt)
-                # For Ollama, create the output file structure
-                if output_dir:
-                    os.makedirs(output_dir, exist_ok=True)
-                    work_dir = output_dir
-                else:
-                    import tempfile
-                    work_dir = tempfile.gettempdir()
+                code = await self.agent.generate_cad(prompt)
 
-                # Generate timestamped filename
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                script_path = os.path.join(work_dir, f"cad_prototype_{timestamp}.py")
+                if show_code:
+                    return {
+                        "format": "code_preview",
+                        "code": code,
+                        "raw_content": code
+                    }
 
-                # Save the script
-                with open(script_path, 'w', encoding='utf-8') as f:
-                    f.write(script_content)
-
-                print(f"[CadAgent DEBUG] [SUCCESS] Ollama script saved to: {script_path}")
-                return script_path
+                # Execute locally to produce STL payload, matching the Gemini path output.
+                result = await self.execute_code(code, output_dir=output_dir)
+                if not result:
+                    raise Exception("Ollama CAD code executed but produced no STL output")
+                return result
 
             except Exception as e:
                 print(f"[CadAgent DEBUG] [ERR] Ollama generation failed: {e}")
@@ -440,6 +447,7 @@ Original request: {prompt}
         """
         Execute provided CAD code and return STL result
         """
+        import os
         try:
             # Use provided output_dir or fall back to temp
             if output_dir:
@@ -457,12 +465,19 @@ Original request: {prompt}
             # Fix for Windows paths in python strings: escape backslashes
             safe_output_path = output_stl.replace("\\", "\\\\")
             
+            # Inject output path into the script: replace 'output.stl' and quoted variants
+            # Also handle export_stl(..., "output.stl") patterns
+            code_with_path = code
+            code_with_path = code_with_path.replace("output.stl", safe_output_path)
+            code_with_path = code_with_path.replace('"output.stl"', f'"{safe_output_path}"')
+            code_with_path = code_with_path.replace("'output.stl'", f"'{safe_output_path}'")
+            
             with open(script_path, "w") as f:
-                # Inject output path into the script
-                code_with_path = code.replace("output.stl", safe_output_path)
                 f.write(code_with_path)
-                
+            
             print(f"[CadAgent DEBUG] [EXEC] Running script: {script_path}")
+            print(f"[CadAgent DEBUG] [EXEC] Expected STL: {output_stl}")
+            print(f"[CadAgent DEBUG] [EXEC] Code to execute:\n{code_with_path}")
             
             # Execute Locally
             import subprocess
@@ -487,6 +502,9 @@ Original request: {prompt}
                 return None
             
             print(f"[CadAgent DEBUG] [OK] Script executed successfully.")
+            print(f"[CadAgent DEBUG] [EXEC] stdout:\n{stdout}")
+            if stderr.strip():
+                print(f"[CadAgent DEBUG] [EXEC] stderr:\n{stderr}")
             
             # Read Output
             if os.path.exists(output_stl):
@@ -504,6 +522,13 @@ Original request: {prompt}
                 }
             else:
                  print(f"[CadAgent DEBUG] [ERR] '{output_stl}' was not generated.")
+                 print(f"[CadAgent DEBUG] [EXEC] Listing directory contents for debugging:")
+                 import os
+                 try:
+                     for entry in os.listdir(work_dir):
+                         print(f"  - {entry}")
+                 except Exception as list_e:
+                     print(f"  (failed to list: {list_e})")
                  return None
 
         except Exception as e:
@@ -558,6 +583,30 @@ Original request: {prompt}
         else:
              print("[CadAgent DEBUG] [WARN] No existing script found. Falling back to fresh generation.")
              return await self.generate_prototype(prompt)
+
+        # If using Ollama, do an iteration step locally by rewriting the existing code then executing it.
+        if self.use_ollama:
+            try:
+                ollama_prompt = f"""
+You are iterating on an existing 3D model script.
+
+Current Python Code:
+```python
+{existing_code}
+```
+
+User Request: {prompt}
+
+Task: Rewrite the code to satisfy the user's request while maintaining the rest of the model structure.
+Ensure you still export to 'output.stl'.
+"""
+
+                updated_code = await self.agent.generate_cad(ollama_prompt)
+                result = await self.execute_code(updated_code, output_dir=output_dir)
+                return result
+            except Exception as e:
+                print(f"[CadAgent DEBUG] [ERR] Ollama iteration failed: {e}")
+                raise e
 
         try:
 

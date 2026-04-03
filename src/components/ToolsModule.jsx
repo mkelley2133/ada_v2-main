@@ -1,30 +1,45 @@
 import React from 'react';
-import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box } from 'lucide-react';
+import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Globe, Box, Monitor, Dumbbell, Palette, Gamepad2, Gauge, Layers, Brain, Volume2, Pen } from 'lucide-react';
 
 const ToolsModule = ({
     isConnected,
     isMuted,
     isVideoOn,
     isHandTrackingEnabled,
+    isGlobalHandMode,
     showSettings,
     onTogglePower,
     onToggleMute,
     onToggleVideo,
     onToggleSettings,
-
     onToggleHand,
-    onToggleKasa,
-    showKasaWindow,
-    onTogglePrinter,
-    showPrinterWindow,
+    onToggleGlobalHand,
     onToggleCad,
     showCadWindow,
     onToggleBrowser,
     showBrowserWindow,
+    onToggleSketchConverter,
+    showSketchConverter,
+    onToggleFitnessGaming,
+    showFitnessGaming,
+    onToggleWorkoutTracker,
+    showWorkoutTracker,
+    onTogglePerformanceMonitor,
+    showPerformanceMonitor,
+    onToggleAROverlay,
+    showAROverlay,
+    onToggleHandTrackingCanvas,
+    showHandTrackingCanvas,
+    onToggleVoiceCommandSystem,
+    showVoiceCommandSystem,
+    onToggleAIFormAnalyzer,
+    showAIFormAnalyzer,
     activeDragElement,
 
     position,
-    onMouseDown
+    onMouseDown,
+    setShowVoiceCommandSystem,
+    setShowAIFormAnalyzer
 }) => {
     return (
         <div
@@ -100,26 +115,114 @@ const ToolsModule = ({
                     <Hand size={28} />
                 </button>
 
-                {/* Kasa Light Control */}
+                {/* Global Hand Mode (Desktop-wide clicks) */}
                 <button
-                    onClick={onToggleKasa}
-                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showKasaWindow
-                        ? 'border-yellow-300 bg-yellow-300/10 text-yellow-300 hover:bg-yellow-300/20 shadow-[0_0_15px_rgba(253,224,71,0.3)]'
-                        : 'border-red-900 text-red-700 hover:border-red-500 hover:text-red-500'
+                    onClick={onToggleGlobalHand}
+                    className={`p-4 rounded-full border-2 transition-all duration-500 hover:scale-110 shadow-lg ${isGlobalHandMode
+                        ? 'border-purple-500 bg-purple-500/20 text-purple-400 hover:bg-purple-500/30 shadow-[0_0_25px_rgba(168,85,247,0.4)] animate-pulse'
+                        : 'border-red-900 text-red-700 hover:border-red-500 hover:text-red-500 hover:bg-red-500/10 hover:shadow-[0_0_15px_rgba(239,68,68,0.3)]'
                         } `}
+                    title="Global Hand Mode: Click anywhere on your desktop with a closed fist"
                 >
-                    <Lightbulb size={24} />
+                    <Monitor size={28} />
                 </button>
 
-                {/* 3D Printer Control */}
+                {/* Performance Monitor */}
                 <button
-                    onClick={onTogglePrinter}
-                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showPrinterWindow
+                    onClick={onTogglePerformanceMonitor}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showPerformanceMonitor
+                        ? 'border-cyan-400 bg-cyan-400/10 text-cyan-400 hover:bg-cyan-400/20'
+                        : 'border-red-900 text-red-700 hover:border-cyan-500 hover:text-cyan-500'
+                        } `}
+                    title="Performance Monitor: Real-time system performance tracking"
+                >
+                    <Gauge size={24} />
+                </button>
+
+                {/* AR Overlay */}
+                <button
+                    onClick={onToggleAROverlay}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showAROverlay
+                        ? 'border-purple-400 bg-purple-400/10 text-purple-400 hover:bg-purple-400/20'
+                        : 'border-red-900 text-red-700 hover:border-purple-500 hover:text-purple-500'
+                        } `}
+                    title="AR Overlay: Augmented reality effects"
+                >
+                    <Layers size={24} />
+                </button>
+
+                {/* Hand Tracking Canvas */}
+                <button
+                    onClick={onToggleHandTrackingCanvas}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${
+                        showHandTrackingCanvas
+                            ? 'border-green-400 bg-green-400/10 text-green-400 hover:bg-green-400/20'
+                            : 'border-red-900 text-red-700 hover:border-green-500 hover:text-green-500'
+                        } `}
+                    title="Hand Tracking Canvas: Advanced drawing with depth and complexity"
+                >
+                    <Pen size={24} />
+                </button>
+
+                {/* Voice Command System */}
+                <button
+                    onClick={onToggleVoiceCommandSystem}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${
+                        showVoiceCommandSystem
+                            ? 'border-blue-400 bg-blue-400/10 text-blue-400 hover:bg-blue-400/20'
+                            : 'border-red-900 text-red-700 hover:border-blue-500 hover:text-blue-500'
+                        } `}
+                    title="Voice Command System: Control everything with your voice"
+                >
+                    <Volume2 size={24} />
+                </button>
+
+                {/* AI Form Analyzer */}
+                <button
+                    onClick={onToggleAIFormAnalyzer}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showAIFormAnalyzer
                         ? 'border-green-400 bg-green-400/10 text-green-400 hover:bg-green-400/20'
                         : 'border-red-900 text-red-700 hover:border-green-500 hover:text-green-500'
                         } `}
+                    title="AI Form Analyzer: Advanced exercise form analysis"
                 >
-                    <Printer size={24} />
+                    <Brain size={24} />
+                </button>
+
+                {/* Fitness Gaming */}
+                <button
+                    onClick={onToggleFitnessGaming}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showFitnessGaming
+                        ? 'border-purple-400 bg-purple-400/10 text-purple-400 hover:bg-purple-400/20'
+                        : 'border-red-900 text-red-700 hover:border-purple-500 hover:text-purple-500'
+                        } `}
+                    title="Fitness Gaming: Gamified workouts with computer vision"
+                >
+                    <Gamepad2 size={24} />
+                </button>
+
+                {/* Sketch Converter */}
+                <button
+                    onClick={onToggleSketchConverter}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showSketchConverter
+                        ? 'border-purple-400 bg-purple-400/10 text-purple-400 hover:bg-purple-400/20'
+                        : 'border-red-900 text-red-700 hover:border-purple-500 hover:text-purple-500'
+                        } `}
+                    title="Sketch Converter: Convert images to artistic sketches"
+                >
+                    <Palette size={24} />
+                </button>
+
+                {/* Workout Tracker */}
+                <button
+                    onClick={onToggleWorkoutTracker}
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showWorkoutTracker
+                        ? 'border-orange-400 bg-orange-400/10 text-orange-400 hover:bg-orange-400/20'
+                        : 'border-red-900 text-red-700 hover:border-orange-500 hover:text-orange-500'
+                        } `}
+                    title="Workout Tracker: Count pushups, situps, and squats with your camera"
+                >
+                    <Dumbbell size={24} />
                 </button>
 
                 {/* CAD Agent Toggle */}

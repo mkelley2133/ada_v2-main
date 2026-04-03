@@ -42,11 +42,12 @@ const SettingsWindow = ({
     setCursorSensitivity,
     isCameraFlipped,
     setIsCameraFlipped,
+    localAiEnabled,
+    setLocalAiEnabled,
     handleFileUpload,
     onClose
 }) => {
     const [permissions, setPermissions] = useState({});
-    const [faceAuthEnabled, setFaceAuthEnabled] = useState(false);
 
     useEffect(() => {
         // Request initial permissions
@@ -57,9 +58,8 @@ const SettingsWindow = ({
             console.log("Received settings:", settings);
             if (settings) {
                 if (settings.tool_permissions) setPermissions(settings.tool_permissions);
-                if (typeof settings.face_auth_enabled !== 'undefined') {
-                    setFaceAuthEnabled(settings.face_auth_enabled);
-                    localStorage.setItem('face_auth_enabled', settings.face_auth_enabled);
+                if (typeof settings.local_ai_enabled !== 'undefined') {
+                    setLocalAiEnabled(!!settings.local_ai_enabled);
                 }
             }
         };
@@ -84,17 +84,16 @@ const SettingsWindow = ({
         socket.emit('update_settings', { tool_permissions: { [toolId]: nextVal } });
     };
 
-    const toggleFaceAuth = () => {
-        const newVal = !faceAuthEnabled;
-        setFaceAuthEnabled(newVal); // Optimistic Update
-        localStorage.setItem('face_auth_enabled', newVal);
-        socket.emit('update_settings', { face_auth_enabled: newVal });
-    };
-
     const toggleCameraFlip = () => {
         const newVal = !isCameraFlipped;
         setIsCameraFlipped(newVal);
         socket.emit('update_settings', { camera_flipped: newVal });
+    };
+
+    const toggleLocalAi = () => {
+        const newVal = !localAiEnabled;
+        setLocalAiEnabled(newVal);
+        socket.emit('update_settings', { local_ai_enabled: newVal });
     };
 
     return (
@@ -104,22 +103,6 @@ const SettingsWindow = ({
                 <button onClick={onClose} className="text-cyan-600 hover:text-cyan-400">
                     <X size={16} />
                 </button>
-            </div>
-
-            {/* Authentication Section */}
-            <div className="mb-6">
-                <h3 className="text-red-400 font-bold mb-3 text-xs uppercase tracking-wider opacity-80">Security</h3>
-                <div className="flex items-center justify-between text-xs bg-gray-900/50 p-2 rounded border border-red-900/30">
-                    <span className="text-cyan-100/80">Face Authentication</span>
-                    <button
-                        onClick={toggleFaceAuth}
-                        className={`relative w-8 h-4 rounded-full transition-colors duration-200 ${faceAuthEnabled ? 'bg-red-500/80' : 'bg-gray-700'}`}
-                    >
-                        <div
-                            className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-transform duration-200 ${faceAuthEnabled ? 'translate-x-4' : 'translate-x-0'}`}
-                        />
-                    </button>
-                </div>
             </div>
 
             {/* Microphone Section */}
@@ -198,6 +181,22 @@ const SettingsWindow = ({
                     >
                         <div
                             className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-transform duration-200 ${isCameraFlipped ? 'translate-x-4' : 'translate-x-0'}`}
+                        />
+                    </button>
+                </div>
+            </div>
+
+            {/* Local AI Section */}
+            <div className="mb-6">
+                <h3 className="text-red-400 font-bold mb-3 text-xs uppercase tracking-wider opacity-80">AI Backend</h3>
+                <div className="flex items-center justify-between text-xs bg-gray-900/50 p-2 rounded border border-red-900/30">
+                    <span className="text-cyan-100/80">Local AI (Ollama) for Chat</span>
+                    <button
+                        onClick={toggleLocalAi}
+                        className={`relative w-8 h-4 rounded-full transition-colors duration-200 ${localAiEnabled ? 'bg-red-500/80' : 'bg-gray-700'}`}
+                    >
+                        <div
+                            className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-transform duration-200 ${localAiEnabled ? 'translate-x-4' : 'translate-x-0'}`}
                         />
                     </button>
                 </div>

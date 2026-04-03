@@ -7,5 +7,7 @@ export default defineConfig({
     base: './', // Important for Electron
     server: {
         port: 5173,
+        host: '0.0.0.0',  // Allow network access
+        allowedHosts: true,  // Allow all hosts
     }
 })

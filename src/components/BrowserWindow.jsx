@@ -3,6 +3,8 @@ import { Globe, X } from 'lucide-react';
 
 const BrowserWindow = ({ imageSrc, logs, onClose, socket }) => {
     const [input, setInput] = React.useState('');
+    const [isLoading, setIsLoading] = React.useState(false);
+    const [error, setError] = React.useState(null);
     const logsEndRef = useRef(null);
 
     // Auto-scroll logs to bottom
@@ -12,14 +14,21 @@ const BrowserWindow = ({ imageSrc, logs, onClose, socket }) => {
         }
     }, [logs]);
 
-    const handleSend = () => {
-        if (!input.trim()) return;
-        if (socket) {
-            socket.emit('prompt_web_agent', { prompt: input });
-            // Optionally add a local log
-            // But usually backend sends logs back.
+    const handleSend = async () => {
+        if (!input.trim() || !socket) return;
+        
+        setIsLoading(true);
+        setError(null);
+        
+        try {
+            await socket.emit('prompt_web_agent', { prompt: input });
+            setInput('');
+        } catch (err) {
+            setError('Failed to send command to web agent');
+            console.error('Web agent error:', err);
+        } finally {
+            setIsLoading(false);
         }
-        setInput('');
     };
 
     return (
@@ -57,11 +66,21 @@ const BrowserWindow = ({ imageSrc, logs, onClose, socket }) => {
                     type="text"
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-                    placeholder="Enter command for Web Agent..."
-                    className="flex-1 bg-transparent border-none outline-none text-gray-300 text-xs font-mono placeholder-gray-600"
+                    onKeyDown={(e) => e.key === 'Enter' && !isLoading && handleSend()}
+                    placeholder={isLoading ? "Processing..." : "Enter command for Web Agent..."}
+                    disabled={isLoading}
+                    className="flex-1 bg-transparent border-none outline-none text-gray-300 text-xs font-mono placeholder-gray-600 disabled:opacity-50"
                 />
+                {isLoading && (
+                    <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                )}
             </div>
+            
+            {error && (
+                <div className="h-6 bg-red-900/30 border-t border-red-800 flex items-center px-2">
+                    <span className="text-red-400 text-xs font-mono">{error}</span>
+                </div>
+            )}
 
             {/* Logs Overlay (Bottom) */}
             <div className="h-24 bg-black/90 backdrop-blur border-t border-gray-800 p-2 font-mono text-[10px] overflow-y-auto text-green-500/80">

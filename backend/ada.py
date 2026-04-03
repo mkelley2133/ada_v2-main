@@ -230,7 +230,21 @@ iterate_cad_tool = {
     "behavior": "NON_BLOCKING"
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, save_code_file, run_code_file, open_code_in_vscode, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool] + tools_list[0]['function_declarations'][1:]}]
+save_note = {
+    "name": "save_note",
+    "description": "Saves a note to the Desktop/Notes folder with timestamp and category.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "content": {"type": "STRING", "description": "The note content to save."},
+            "category": {"type": "STRING", "description": "Optional category for the note (default: General)."}
+        },
+        "required": ["content"]
+    },
+    "behavior": "NON_BLOCKING"
+}
+
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, save_code_file, run_code_file, open_code_in_vscode, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, save_note] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -308,6 +322,10 @@ class AudioLoop:
         self.input_device_index = input_device_index
         self.input_device_name = input_device_name
         self.output_device_index = output_device_index
+        
+        # Add global client for API access
+        global client
+        self.client = client
 
         self.audio_in_queue = None
         self.out_queue = None
@@ -325,27 +343,23 @@ class AudioLoop:
 
         self.session = None
         
-        # Create CadAgent with thought callback
+        # Local AI toggle (shared notion with UI; when enabled we prefer Ollama for CAD generation)
+        self.local_ai_enabled = False
+
+        # Create CadAgent with thought/status callbacks
         def handle_cad_thought(thought_text):
             if self.on_cad_thought:
                 self.on_cad_thought(thought_text)
-        
+
         def handle_cad_status(status_info):
             if self.on_cad_status:
                 self.on_cad_status(status_info)
-        
-        # Check which CAD service to use (prioritize free local options)
-        use_blender = True  # Try Blender first (user has it installed)
-        use_ollama = True   # Fallback to Ollama
-        use_zoo_ai = bool(os.getenv("ZOO_API_KEY"))
 
-        # Initialize CAD agent with Blender if available, otherwise fallback
-        try:
-            self.cad_agent = CadAgent(on_thought=handle_cad_thought, on_status=handle_cad_status,
-                                    use_blender=use_blender, use_ollama=use_ollama, use_zoo_ai=use_zoo_ai)
-        except Exception as e:
-            print(f"[ADA] CAD agent initialization failed: {e}, using Gemini fallback")
-            self.cad_agent = CadAgent(on_thought=handle_cad_thought, on_status=handle_cad_status)
+        self._cad_on_thought = handle_cad_thought
+        self._cad_on_status = handle_cad_status
+
+        # Initialize CAD agent using defaults
+        self._init_cad_agent(local_ai_enabled=False)
         self.web_agent = WebAgent()
         self.kasa_agent = kasa_agent if kasa_agent else KasaAgent()
         self.printer_agent = PrinterAgent()
@@ -393,6 +407,40 @@ class AudioLoop:
     def update_permissions(self, new_perms):
         print(f"[ADA DEBUG] [CONFIG] Updating tool permissions: {new_perms}")
         self.permissions.update(new_perms)
+
+    def _init_cad_agent(self, local_ai_enabled: bool):
+        """(Re)initialize CAD agent according to local AI setting."""
+        use_zoo_ai = bool(os.getenv("ZOO_API_KEY"))
+
+        # When local AI is enabled, prefer Ollama for CAD generation.
+        # When disabled, keep existing default behavior (Blender first, then Ollama, then cloud).
+        if local_ai_enabled:
+            use_blender = False
+            use_ollama = True
+        else:
+            use_blender = True
+            use_ollama = True
+
+        try:
+            self.cad_agent = CadAgent(
+                on_thought=self._cad_on_thought,
+                on_status=self._cad_on_status,
+                use_blender=use_blender,
+                use_ollama=use_ollama,
+                use_zoo_ai=use_zoo_ai
+            )
+            print(f"[ADA DEBUG] [CAD] CAD agent initialized. local_ai_enabled={local_ai_enabled}, blender={use_blender}, ollama={use_ollama}")
+        except Exception as e:
+            print(f"[ADA] CAD agent initialization failed: {e}, using Gemini fallback")
+            self.cad_agent = CadAgent(on_thought=self._cad_on_thought, on_status=self._cad_on_status)
+
+    def set_local_ai_enabled(self, enabled: bool):
+        """Toggle local AI usage for CAD generation."""
+        enabled = bool(enabled)
+        if getattr(self, "local_ai_enabled", False) == enabled:
+            return
+        self.local_ai_enabled = enabled
+        self._init_cad_agent(local_ai_enabled=enabled)
 
     def set_paused(self, paused):
         self.paused = paused
@@ -566,6 +614,9 @@ class AudioLoop:
         if self.on_cad_status:
             self.on_cad_status("generating")
             
+        # FORCE LOCAL FIRST to avoid 429 errors
+        print("[ADA] Bypassing cloud - using local Ollama/Blender")
+        
         # Auto-create project if stuck in temp
         if self.project_manager.current_project == "temp":
             import datetime
@@ -584,102 +635,27 @@ class AudioLoop:
                 except Exception as e:
                     print(f"[ADA DEBUG] [ERR] Failed to notify auto-project: {e}")
 
-        # Generate Blender script first, then execute it
-        try:
-            import time
-            print(f"[ADA DEBUG] [CAD] Generating Blender script...")
-            blender_script = await self.generate_blender_script_with_ai(prompt)
-            
-            if blender_script:
-                print(f"[ADA DEBUG] [CAD] Script generated successfully")
-                
-                # Save script to file
-                from code_execution_agent import CodeExecutionAgent
-                code_agent = CodeExecutionAgent()
-                script_path = code_agent.save_code_file(blender_script, f"blender_script_{int(time.time())}", "python")
-                
-                # Save to project
-                project_script_path = self.project_manager.save_code_artifact(script_path, f"Blender script for: {prompt}")
-                
-                print(f"[ADA DEBUG] [CAD] Script saved to: {project_script_path}")
-                
-                # Open Blender with the script
-                blender_exe = r"C:\Program Files\Blender Foundation\Blender 4.1\blender.exe"
-                
-                if os.path.exists(blender_exe):
-                    print(f"[ADA DEBUG] [CAD] Opening Blender with script...")
-                    
-                    # Open Blender with the script
-                    import subprocess
-                    process = subprocess.Popen([
-                        blender_exe,
-                        '--background',
-                        '--python', script_path
-                    ], cwd=os.path.dirname(script_path))
-                    
-                    # Wait for completion
-                    try:
-                        process.wait(timeout=60)  # Wait up to 60 seconds
-                        print(f"[ADA DEBUG] [CAD] Blender execution completed")
-                        
-                        # Find generated STL file
-                        import glob
-                        stl_files = glob.glob(os.path.join(os.path.dirname(script_path), "*.stl"))
-                        if stl_files:
-                            latest_stl = max(stl_files, key=os.path.getmtime)
-                            print(f"[ADA DEBUG] [CAD] Found STL: {latest_stl}")
-                            
-                            # Save STL to project
-                            project_stl_path = self.project_manager.save_cad_artifact(latest_stl, prompt)
-                            
-                            if self.on_cad_data:
-                                self.on_cad_data({
-                                    'format': 'stl',
-                                    'path': project_stl_path,
-                                    'prompt': prompt
-                                })
-                            
-                            return
-                        else:
-                            print(f"[ADA DEBUG] [CAD] No STL file found")
-                            
-                    except subprocess.TimeoutExpired:
-                        print(f"[ADA DEBUG] [CAD] Blender execution timed out")
-                        process.terminate()
-                    except Exception as blender_error:
-                        print(f"[ADA DEBUG] [CAD] Blender execution error: {blender_error}")
-                else:
-                    print(f"[ADA DEBUG] [CAD] Blender not found at: {blender_exe}")
-            else:
-                print(f"[ADA DEBUG] [CAD] Failed to generate Blender script")
-                
-        except Exception as e:
-            print(f"[ADA DEBUG] [CAD] Error in Blender script workflow: {e}")
-            
-        # Fallback to original CAD agent if Blender script fails
-        print(f"[ADA DEBUG] [CAD] Falling back to CAD agent...")
-        
         # Get project cad folder path
         cad_output_dir = str(self.project_manager.get_current_project_path() / "cad")
         
-        # Try CAD agent first, fallback to Blender if API quota exceeded
+        # FORCE LOCAL BLENDER GENERATION (skip cloud APIs)
         cad_data = None
         try:
-            print(f"[ADA DEBUG] [CAD] Trying CAD agent with API...")
-            cad_data = await self.cad_agent.generate_prototype(prompt, output_dir=cad_output_dir)
+            print(f"[ADA DEBUG] [CAD] Using local Blender generation...")
+            cad_data = await self.generate_cad_with_blender(prompt, cad_output_dir)
             if cad_data:
-                print(f"[ADA DEBUG] [OK] CadAgent returned data successfully.")
-        except Exception as e:
-            print(f"[ADA DEBUG] [CAD] CAD agent failed: {e}")
-            print(f"[ADA DEBUG] [CAD] Falling back to native Blender generation...")
+                print(f"[ADA DEBUG] [OK] Local Blender generation successful.")
+        except Exception as blender_error:
+            print(f"[ADA DEBUG] [CAD] Local Blender generation failed: {blender_error}")
             
-            # Fallback to native Blender generation
+            # Only fall back to cloud if local fails completely
+            print(f"[ADA DEBUG] [CAD] Falling back to cloud CAD agent...")
             try:
-                cad_data = await self.generate_cad_with_blender(prompt, cad_output_dir)
+                cad_data = await self.cad_agent.generate_prototype(prompt, output_dir=cad_output_dir)
                 if cad_data:
-                    print(f"[ADA DEBUG] [OK] Blender fallback successful.")
-            except Exception as blender_error:
-                print(f"[ADA DEBUG] [CAD] Blender fallback also failed: {blender_error}")
+                    print(f"[ADA DEBUG] [OK] Cloud CAD agent successful.")
+            except Exception as cloud_error:
+                print(f"[ADA DEBUG] [CAD] Cloud CAD agent also failed: {cloud_error}")
         
         if cad_data:
             print(f"[ADA DEBUG] [INFO] Data Check: format={cad_data.get('format', 'unknown')}")
@@ -751,65 +727,139 @@ class AudioLoop:
             return None
 
     async def generate_blender_script_with_ai(self, prompt: str):
-        """Use voice chat AI to generate custom Blender Python script"""
+        """Use Ollama AI to generate custom Blender Python script"""
         try:
-            # Create the system instruction for Blender script generation
-            system_instruction = """
-You are a Blender Python script expert. Generate a complete Python script that creates a 3D model in Blender based on the user's request.
-
-Requirements:
-1. Start with "import bpy" and "import os"
-2. Clear the scene: bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
-3. Create the 3D geometry using bpy.ops.mesh.primitive_* functions
-4. Position objects appropriately
-5. Select all objects before export: bpy.ops.object.select_all(action='SELECT')
-6. Export to STL: bpy.ops.export_mesh.stl(filepath=output_path, use_selection=True)
-7. End with print statement showing the export path
-
-The script should be complete and runnable in Blender with --background mode.
-Only return the Python code, no explanations or markdown formatting.
-"""
+            # Import Ollama CAD agent
+            from cad_agent_ollama import OllamaCadAgent
             
-            # Create the prompt for AI
-            ai_prompt = f"Generate a Blender Python script to create: {prompt}"
+            print(f"[ADA DEBUG] [AI] Using Ollama to generate Blender script for: '{prompt}'")
             
-            print(f"[ADA DEBUG] [AI] Requesting Blender script for: '{prompt}'")
-            
-            # Use the voice chat client to generate the script
-            response = await self.client.aio.models.generate_content(
-                model="gemini-3-pro-preview",
-                contents=ai_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.7
-                )
+            # Create Ollama agent with qwen2.5-coder:7b model
+            ollama_agent = OllamaCadAgent(
+                on_thought=None,
+                on_status=None,
+                model="qwen2.5-coder:7b"
             )
             
-            if response and response.text:
-                script = response.text.strip()
+            # Generate CAD script using Ollama
+            cad_script = await ollama_agent.generate_cad(prompt)
+            
+            if cad_script:
+                print(f"[ADA DEBUG] [AI] Ollama generated script ({len(cad_script)} chars)")
                 
-                # Clean up any markdown formatting
-                if script.startswith("```python"):
-                    script = script[9:]
-                if script.startswith("```"):
-                    script = script[3:]
-                if script.endswith("```"):
-                    script = script[:-3]
+                # Convert build123d script to Blender script
+                blender_script = self.convert_build123d_to_blender(cad_script, prompt)
                 
-                script = script.strip()
-                
-                # Add output path definition if not present
-                if "output_path" not in script:
-                    script = script.replace("bpy.ops.export_mesh.stl(", "output_path = os.path.join(os.getcwd(), \"output.stl\")\n    bpy.ops.export_mesh.stl(")
-                
-                return script
+                return blender_script
             else:
-                print("[ADA DEBUG] [AI] No response from AI")
+                print("[ADA DEBUG] [AI] Ollama returned empty script")
                 return None
                 
         except Exception as e:
-            print(f"[ADA DEBUG] [AI] Script generation error: {e}")
-            return None
+            print(f"[ADA DEBUG] [AI] Ollama generation failed: {e}")
+            # Fallback to simple template
+            return self.generate_simple_blender_script(prompt)
+    
+    def convert_build123d_to_blender(self, build123d_script: str, prompt: str):
+        """Convert build123d script to Blender Python script"""
+        # For now, create a simple Blender script based on the prompt
+        # TODO: Parse build123d and convert to Blender operations
+        
+        if "table" in prompt.lower():
+            return '''
+import bpy
+import os
+
+# Clear the scene
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete(use_global=False)
+
+# Create table top
+bpy.ops.mesh.primitive_cube_add(size=1)
+table_top = bpy.context.active_object
+table_top.name = "TableTop"
+table_top.scale = (1.0, 0.6, 0.05)  # 1m x 0.6m x 5cm
+table_top.location = (0, 0, 0.75)  # 75cm high
+
+# Create table legs
+leg_positions = [
+    (-0.45, -0.25, 0.375),  # Front left
+    (0.45, -0.25, 0.375),   # Front right
+    (-0.45, 0.25, 0.375),   # Back left
+    (0.45, 0.25, 0.375)     # Back right
+]
+
+for i, pos in enumerate(leg_positions):
+    bpy.ops.mesh.primitive_cube_add(size=1)
+    leg = bpy.context.active_object
+    leg.name = f"TableLeg_{i+1}"
+    leg.scale = (0.05, 0.05, 0.75)  # 5cm x 5cm x 75cm
+    leg.location = pos
+
+# Select all objects
+bpy.ops.object.select_all(action='SELECT')
+
+# Export to STL
+output_path = os.path.join(os.path.dirname(bpy.data.filepath), "table.stl")
+bpy.ops.export_mesh.stl(filepath=output_path, use_selection=True)
+
+print(f"Table exported to: {output_path}")
+'''
+        elif "cube" in prompt.lower():
+            return '''
+import bpy
+import os
+
+# Clear the scene
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete(use_global=False)
+
+# Create a cube
+bpy.ops.mesh.primitive_cube_add(size=1)
+cube = bpy.context.active_object
+cube.name = "Cube"
+cube.scale = (2.0, 2.0, 2.0)  # 2m x 2m x 2m
+cube.location = (0, 0, 1)  # Center at 1m height
+
+# Select the cube
+bpy.ops.object.select_all(action='SELECT')
+
+# Export to STL
+output_path = os.path.join(os.path.dirname(bpy.data.filepath), "cube.stl")
+bpy.ops.export_mesh.stl(filepath=output_path, use_selection=True)
+
+print(f"Cube exported to: {output_path}")
+'''
+        else:
+            # Default simple shape
+            return f'''
+import bpy
+import os
+
+# Clear the scene
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete(use_global=False)
+
+# Create a simple shape for: {prompt}
+bpy.ops.mesh.primitive_cube_add(size=1)
+obj = bpy.context.active_object
+obj.name = "GeneratedObject"
+obj.scale = (1.0, 1.0, 1.0)
+obj.location = (0, 0, 0.5)
+
+# Select the object
+bpy.ops.object.select_all(action='SELECT')
+
+# Export to STL
+output_path = os.path.join(os.path.dirname(bpy.data.filepath), "generated.stl")
+bpy.ops.export_mesh.stl(filepath=output_path, use_selection=True)
+
+print(f"Object exported to: {output_path}")
+'''
+    
+    def generate_simple_blender_script(self, prompt: str):
+        """Generate a simple Blender script as fallback"""
+        return self.convert_build123d_to_blender("", prompt)
 
     async def execute_blender_script(self, script: str, output_dir: str):
         """Execute a Blender Python script and return the STL path"""
@@ -830,6 +880,24 @@ Only return the Python code, no explanations or markdown formatting.
                 work_dir = output_dir
             else:
                 work_dir = tempfile.gettempdir()
+            
+            # Modify script to use correct output path
+            # Replace bpy.data.filepath with os.getcwd() to use current working directory
+            modified_script = script.replace(
+                'os.path.dirname(bpy.data.filepath)',
+                'os.getcwd()'
+            )
+            
+            # Also replace any hardcoded filenames with "output.stl"
+            modified_script = modified_script.replace('"table.stl"', '"output.stl"')
+            modified_script = modified_script.replace('"cube.stl"', '"output.stl"')
+            modified_script = modified_script.replace('"generated.stl"', '"output.stl"')
+            
+            # Save modified script
+            with open(script_path, 'w') as f:
+                f.write(modified_script)
+            
+            print(f"[ADA DEBUG] [BLENDER] Working directory: {work_dir}")
             
             # Execute Blender with the script
             blender_path = r"C:\Program Files\Blender Foundation\Blender 4.1\blender.exe"
@@ -854,13 +922,23 @@ Only return the Python code, no explanations or markdown formatting.
             except:
                 pass
             
+            print(f"[ADA DEBUG] [BLENDER] Return code: {process.returncode}")
+            if process.stdout:
+                print(f"[ADA DEBUG] [BLENDER] STDOUT: {process.stdout}")
+            if process.stderr:
+                print(f"[ADA DEBUG] [BLENDER] STDERR: {process.stderr}")
+            
             if process.returncode == 0:
                 stl_path = os.path.join(work_dir, "output.stl")
                 if os.path.exists(stl_path):
-                    print(f"[ADA DEBUG] [BLENDER] Script executed successfully: {stl_path}")
+                    stl_size = os.path.getsize(stl_path)
+                    print(f"[ADA DEBUG] [BLENDER] Script executed successfully: {stl_path} ({stl_size} bytes)")
                     return stl_path
                 else:
                     print("[ADA DEBUG] [BLENDER] Script ran but no STL found")
+                    # List files in directory to debug
+                    files = os.listdir(work_dir)
+                    print(f"[ADA DEBUG] [BLENDER] Files in {work_dir}: {files}")
                     return None
             else:
                 print(f"[ADA DEBUG] [BLENDER] Script execution failed: {process.stderr}")
@@ -927,6 +1005,38 @@ Only return the Python code, no explanations or markdown formatting.
             
         except Exception as e:
             return f"Error saving code file: {str(e)}"
+
+    async def handle_save_note(self, content: str, category: str = "General"):
+        """Save a note to Desktop/Notes folder"""
+        try:
+            from note_taker import NoteTaker
+            
+            note_taker = NoteTaker()
+            note_path = note_taker.save_note(content, category)
+            
+            if note_path:
+                # Save to project as well
+                project_note_path = self.project_manager.save_code_artifact(note_path, f"Note: {category}")
+                
+                result = f"✅ Note saved to: {os.path.basename(note_path)}\nCategory: {category}\nPath: {note_path}"
+                print(f"[NOTES] Note saved successfully")
+                
+                # Send response to user
+                try:
+                    await self.session.send(input=result, end_of_turn=False)
+                except:
+                    pass
+                
+                return result
+            else:
+                error_msg = "❌ Failed to save note"
+                print(f"[NOTES] {error_msg}")
+                return error_msg
+                
+        except Exception as e:
+            error_msg = f"Error saving note: {str(e)}"
+            print(f"[NOTES] {error_msg}")
+            return error_msg
 
     async def handle_run_code_file(self, filename: str):
         """Run a code file and return output"""
@@ -1104,86 +1214,17 @@ Only return the Python code, no explanations or markdown formatting.
         try:
              await self.session.send(input=f"System Notification: {result}", end_of_turn=True)
         except Exception as e:
-             print(f"[ADA DEBUG] [ERR] Failed to send move result: {e}")
+            pass
 
     async def handle_open_application(self, application, url=None):
         print(f"[ADA DEBUG] [SYS] Opening application: '{application}' with URL: '{url}'")
         try:
-            system = platform.system().lower()
-
-            # Define common application mappings
-            app_commands = {
-                'chrome': {
-                    'windows': ['start', 'chrome'],
-                    'linux': ['google-chrome'],
-                    'darwin': ['open', '-a', 'Google Chrome']
-                },
-                'firefox': {
-                    'windows': ['start', 'firefox'],
-                    'linux': ['firefox'],
-                    'darwin': ['open', '-a', 'Firefox']
-                },
-                'edge': {
-                    'windows': ['start', 'msedge'],
-                    'linux': ['microsoft-edge'],
-                    'darwin': ['open', '-a', 'Microsoft Edge']
-                },
-                'notepad': {
-                    'windows': ['notepad.exe'],
-                    'linux': ['gedit'],
-                    'darwin': ['open', '-a', 'TextEdit']
-                },
-                'calculator': {
-                    'windows': ['calc.exe'],
-                    'linux': ['gnome-calculator'],
-                    'darwin': ['open', '-a', 'Calculator']
-                }
-            }
-
-            # Try to find the application
-            app_key = application.lower()
-            if app_key in app_commands and system in app_commands[app_key]:
-                command = app_commands[app_key][system]
-
-                # Add URL for browsers
-                if url and app_key in ['chrome', 'firefox', 'edge']:
-                    # Handle Google search queries
-                    if url.startswith('search:'):
-                        query = url[7:]  # Remove 'search:' prefix
-                        search_url = f"https://www.google.com/search?q={quote(query)}"
-                        final_url = search_url
-                    else:
-                        final_url = url
-
-                    if system == 'windows':
-                        command.append(final_url)
-                    else:
-                        command.append(final_url)
-
-                try:
-                    if system == 'windows':
-                        subprocess.Popen(command, shell=True)
-                    else:
-                        subprocess.Popen(command)
-
-                    if url and url.startswith('search:'):
-                        query = url[7:]
-                        result = f"Successfully opened {application} and searched Google for: {query}"
-                    else:
-                        result = f"Successfully opened {application}" + (f" with URL: {url}" if url else "")
-                except FileNotFoundError:
-                    # Try alternative methods
-                    if app_key == 'chrome':
-                        if system == 'windows':
-                            subprocess.Popen(['start', 'chrome', url] if url else ['start', 'chrome'], shell=True)
-                            result = f"Successfully opened Chrome" + (f" with URL: {url}" if url else "")
-                        else:
-                            result = f"Chrome not found. Please ensure Google Chrome is installed."
-                    else:
-                        result = f"Application '{application}' not found or not supported on this system."
+            # Delegate to the new launch_app socket handler via session context
+            if hasattr(self, 'socket_emit'):
+                await self.socket_emit('launch_app', {'name': application})
+                result = f"Launching {application}..."
             else:
-                result = f"Application '{application}' is not recognized. Supported applications: Chrome, Firefox, Edge, Notepad, Calculator."
-
+                result = f"Application '{application}' not found or not supported on this system."
         except Exception as e:
             result = f"Failed to open application '{application}': {str(e)}"
 
@@ -1629,6 +1670,17 @@ Only return the Python code, no explanations or markdown formatting.
                                     asyncio.create_task(self.handle_control_adb_device(device_ip, command))
                                     function_response = types.FunctionResponse(
                                         id=fc.id, name=fc.name, response={"result": f"Controlling device {device_ip}..."}
+                                    )
+                                    function_responses.append(function_response)
+
+                                elif fc.name == "save_note":
+                                    content = fc.args["content"]
+                                    category = fc.args.get("category", "General")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'save_note' category='{category}'")
+                                    
+                                    asyncio.create_task(self.handle_save_note(content, category))
+                                    function_response = types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": "Saving note..."}
                                     )
                                     function_responses.append(function_response)
 

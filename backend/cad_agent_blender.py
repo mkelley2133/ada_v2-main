@@ -109,7 +109,9 @@ The script MUST export the final model to 'output.stl' in the current directory.
             # Try Ollama first (free)
             try:
                 from cad_agent_ollama import OllamaCadAgent
-                ollama_agent = OllamaCadAgent(model="codellama")
+                import os
+                ollama_model = os.getenv("OLLAMA_CAD_MODEL", "qwen2.5-coder:7b")
+                ollama_agent = OllamaCadAgent(model=ollama_model)
 
                 blender_prompt = f"{self.system_instruction}\n\nCreate a Blender Python script for: {prompt}"
                 response = await ollama_agent._make_cad_request(blender_prompt)

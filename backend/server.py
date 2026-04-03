@@ -21,6 +21,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import aiohttp
+
 
 
 # Ensure we can import ada
@@ -34,6 +36,11 @@ from kasa_agent import KasaAgent
 sio = socketio.AsyncServer(async_mode='asgi', cors_allowed_origins='*')
 app = FastAPI()
 app_socketio = socketio.ASGIApp(sio, app)
+
+# Health check endpoint
+@app.get("/health")
+async def health():
+    return {"status": "ok", "message": "Backend is running"}
 
 import signal
 
@@ -59,10 +66,13 @@ audio_loop = None
 loop_task = None
 authenticator = None
 kasa_agent = KasaAgent()
+fallback_cad_agent = None
+fallback_project_manager = None
 SETTINGS_FILE = "settings.json"
 
 DEFAULT_SETTINGS = {
     "face_auth_enabled": False, # Default OFF as requested
+    "local_ai_enabled": False,
     "tool_permissions": {
         "generate_cad": True,
         "run_web_agent": True,
@@ -102,6 +112,8 @@ def load_settings():
                          SETTINGS["tool_permissions"].update(v)
                     else:
                         SETTINGS[k] = v
+            # Alfred UI: Face authentication is permanently disabled.
+            SETTINGS["face_auth_enabled"] = False
             print(f"Loaded settings: {SETTINGS}")
         except Exception as e:
             print(f"Error loading settings: {e}")
@@ -165,21 +177,14 @@ async def connect(sid, environ):
             on_frame=on_auth_frame
         )
     
-    # Check if already authenticated or needs to start
-    if authenticator.authenticated:
-        await sio.emit('auth_status', {'authenticated': True})
-    else:
-        # Check Settings for Auth
-        if SETTINGS.get("face_auth_enabled", False):
-            await sio.emit('auth_status', {'authenticated': False})
-            # Start the auth loop in background
-            asyncio.create_task(authenticator.start_authentication_loop())
-        else:
-            # Bypass Auth
-            print("Face Auth Disabled. Auto-authenticating.")
-            # We don't change authenticator state to true to avoid confusion if re-enabled? 
-            # Or we should just tell client it's auth'd.
-            await sio.emit('auth_status', {'authenticated': True})
+    # Alfred UI: Face authentication is permanently disabled, always bypass.
+    SETTINGS["face_auth_enabled"] = False
+    if authenticator:
+        try:
+            authenticator.stop()
+        except Exception:
+            pass
+    await sio.emit('auth_status', {'authenticated': True})
 
 @sio.event
 async def disconnect(sid):
@@ -296,11 +301,23 @@ async def start_audio(sid, data=None):
             on_project_update=on_project_update,
             on_device_update=on_device_update,
             on_error=on_error,
-
             input_device_index=device_index,
             input_device_name=device_name,
+            output_device_index=None,
             kasa_agent=kasa_agent
         )
+
+        # Inject socket_emit for app launching from voice commands
+        async def socket_emit(event, data):
+            await sio.emit(event, data)
+        audio_loop.socket_emit = socket_emit
+        print("[SERVER] Injected socket_emit into AudioLoop for voice app launching")
+
+        # Apply current local AI preference (used for CAD generation).
+        try:
+            audio_loop.set_local_ai_enabled(SETTINGS.get("local_ai_enabled", False))
+        except Exception as e:
+            print(f"[SERVER] Failed to apply local_ai_enabled to AudioLoop: {e}")
         print("AudioLoop initialized successfully.")
 
         # Apply current permissions
@@ -411,6 +428,44 @@ async def resume_audio(sid):
         await sio.emit('status', {'msg': 'Audio Resumed'})
 
 @sio.event
+async def launch_app(sid, data):
+    """Launch a Windows app by name via 'start' command."""
+    app_name = (data or {}).get('name', '').strip()
+    if not app_name:
+        await sio.emit('error', {'msg': 'No app name provided'})
+        return
+
+    # Simple app registry for common Windows apps
+    app_registry = {
+        'notepad': 'notepad',
+        'calculator': 'calc',
+        'calc': 'calc',
+        'paint': 'mspaint',
+        'explorer': 'explorer',
+        'task manager': 'taskmgr',
+        'cmd': 'cmd',
+        'powershell': 'powershell',
+        'browser': 'start chrome',
+        'chrome': 'start chrome',
+        'edge': 'start msedge',
+        'vs code': 'code',
+        'code': 'code',
+    }
+
+    # Normalize input
+    key = app_name.lower()
+    command = app_registry.get(key, f'start "{app_name}"')
+
+    try:
+        import subprocess
+        subprocess.Popen(command, shell=True)
+        await sio.emit('status', {'msg': f'Launching {app_name}...'})
+        print(f"[SERVER] Launched app: {app_name} via command: {command}")
+    except Exception as e:
+        await sio.emit('error', {'msg': f'Failed to launch {app_name}: {e}'})
+        print(f"[SERVER] launch_app error: {e}")
+
+@sio.event
 async def confirm_tool(sid, data):
     # data: { "id": "...", "confirmed": True/False }
     request_id = data.get('id')
@@ -487,9 +542,52 @@ async def user_input(sid, data):
         await audio_loop.session.send(input=text, end_of_turn=True)
         print(f"[SERVER DEBUG] Message sent to model successfully.")
 
-import json
-from datetime import datetime
-from pathlib import Path
+@sio.event
+async def ollama_chat(sid, data):
+    """Local-only text chat using Ollama (no cloud)."""
+    text = (data or {}).get('text')
+    if not text:
+        return
+
+    base_url = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
+    model = os.getenv('OLLAMA_CHAT_MODEL', 'qwen2.5-coder:7b')
+
+    # Send an immediate system marker (optional UX)
+    await sio.emit('transcription', {'sender': 'Alfred', 'text': ''}, room=sid)
+
+    payload = {
+        'model': model,
+        'prompt': text,
+        'stream': True
+    }
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=None)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(f"{base_url}/api/generate", json=payload) as resp:
+                if resp.status != 200:
+                    err = await resp.text()
+                    await sio.emit('error', {'msg': f"Ollama error {resp.status}: {err}"}, room=sid)
+                    return
+
+                async for raw in resp.content:
+                    line = raw.decode('utf-8').strip()
+                    if not line:
+                        continue
+                    try:
+                        data_j = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    chunk = data_j.get('response')
+                    if chunk:
+                        await sio.emit('transcription', {'sender': 'Alfred', 'text': chunk}, room=sid)
+
+                    if data_j.get('done'):
+                        break
+
+    except Exception as e:
+        await sio.emit('error', {'msg': f"Ollama chat failed: {e}"}, room=sid)
 
 # ... (imports)
 
@@ -606,10 +704,30 @@ async def iterate_cad(sid, data):
     # data: { prompt: "make it bigger" }
     prompt = data.get('prompt')
     print(f"Received iterate_cad request: '{prompt}'")
-    
-    if not audio_loop or not audio_loop.cad_agent:
-        await sio.emit('error', {'msg': "CAD Agent not available"})
-        return
+
+    global fallback_cad_agent, fallback_project_manager
+    cad_agent = None
+    project_manager = None
+    if audio_loop and getattr(audio_loop, 'cad_agent', None):
+        cad_agent = audio_loop.cad_agent
+        project_manager = audio_loop.project_manager
+    else:
+        # Allow CAD generation without starting the full AudioLoop.
+        if fallback_project_manager is None:
+            from project_manager import ProjectManager
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            project_root = os.path.dirname(current_dir)
+            fallback_project_manager = ProjectManager(project_root)
+        if fallback_cad_agent is None:
+            from cad_agent import CadAgent
+            prefer_ollama = bool(SETTINGS.get("local_ai_enabled", False))
+            fallback_cad_agent = CadAgent(
+                use_blender=(not prefer_ollama),
+                use_ollama=True,
+                use_zoo_ai=bool(os.getenv("ZOO_API_KEY"))
+            )
+        cad_agent = fallback_cad_agent
+        project_manager = fallback_project_manager
 
     try:
         # Notify user work has started
@@ -617,8 +735,8 @@ async def iterate_cad(sid, data):
         await sio.emit('cad_status', {'status': 'generating'})
         
         # Call the agent with project path
-        cad_output_dir = str(audio_loop.project_manager.get_current_project_path() / "cad")
-        result = await audio_loop.cad_agent.iterate_prototype(prompt, output_dir=cad_output_dir)
+        cad_output_dir = str(project_manager.get_current_project_path() / "cad")
+        result = await cad_agent.iterate_prototype(prompt, output_dir=cad_output_dir)
         
         if result:
             info = f"{len(result.get('data', ''))} bytes (STL)"
@@ -626,7 +744,7 @@ async def iterate_cad(sid, data):
             await sio.emit('cad_data', result)
             # Save to Project
             if 'file_path' in result:
-                saved_path = audio_loop.project_manager.save_cad_artifact(result['file_path'], prompt)
+                saved_path = project_manager.save_cad_artifact(result['file_path'], prompt)
                 if saved_path:
                     print(f"[SERVER] Saved iterated CAD to {saved_path}")
 
@@ -644,18 +762,38 @@ async def generate_cad(sid, data):
     prompt = data.get('prompt')
     show_code = data.get('showCode', False)
     print(f"Received generate_cad request: '{prompt}', showCode: {show_code}")
-    
-    if not audio_loop or not audio_loop.cad_agent:
-        await sio.emit('error', {'msg': "CAD Agent not available"})
-        return
+
+    global fallback_cad_agent, fallback_project_manager
+    cad_agent = None
+    project_manager = None
+    if audio_loop and getattr(audio_loop, 'cad_agent', None):
+        cad_agent = audio_loop.cad_agent
+        project_manager = audio_loop.project_manager
+    else:
+        # Allow CAD generation without starting the full AudioLoop.
+        if fallback_project_manager is None:
+            from project_manager import ProjectManager
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            project_root = os.path.dirname(current_dir)
+            fallback_project_manager = ProjectManager(project_root)
+        if fallback_cad_agent is None:
+            from cad_agent import CadAgent
+            prefer_ollama = bool(SETTINGS.get("local_ai_enabled", False))
+            fallback_cad_agent = CadAgent(
+                use_blender=(not prefer_ollama),
+                use_ollama=True,
+                use_zoo_ai=bool(os.getenv("ZOO_API_KEY"))
+            )
+        cad_agent = fallback_cad_agent
+        project_manager = fallback_project_manager
 
     try:
         await sio.emit('status', {'msg': 'Generating new design...'})
         await sio.emit('cad_status', {'status': 'generating'})
         
         # Use generate_prototype based on prompt with project path
-        cad_output_dir = str(audio_loop.project_manager.get_current_project_path() / "cad")
-        result = await audio_loop.cad_agent.generate_prototype(prompt, output_dir=cad_output_dir, show_code=show_code)
+        cad_output_dir = str(project_manager.get_current_project_path() / "cad")
+        result = await cad_agent.generate_prototype(prompt, output_dir=cad_output_dir, show_code=show_code)
         
         if result:
             if result.get('format') == 'code_preview':
@@ -671,7 +809,7 @@ async def generate_cad(sid, data):
 
                 # Save to Project
                 if 'file_path' in result:
-                    saved_path = audio_loop.project_manager.save_cad_artifact(result['file_path'], prompt)
+                    saved_path = project_manager.save_cad_artifact(result['file_path'], prompt)
                     if saved_path:
                         print(f"[SERVER] Saved generated CAD to {saved_path}")
 
@@ -723,22 +861,39 @@ async def confirm_cad_execution(sid, data):
 @sio.event
 async def open_blender_with_model(sid, data):
     # data: { data: STL base64 data }
-    stl_data = data.get('data')
+    stl_payload = (data or {}).get('data')
     print(f"Received open_blender_with_model request")
     
-    if not stl_data:
+    if not stl_payload or not isinstance(stl_payload, dict):
         await sio.emit('error', {'msg': 'No STL data provided'})
         return
 
+    b64_stl = stl_payload.get('data')
+    if not b64_stl:
+        await sio.emit('error', {'msg': 'No STL payload data provided'})
+        return
+
     try:
-        # Save STL to temporary file
-        import tempfile
+        # Save STL + script + log to disk (do NOT delete immediately; Blender needs to read it after launch)
         import base64
-        
-        with tempfile.NamedTemporaryFile(suffix='.stl', delete=False) as tmp_file:
-            stl_bytes = base64.b64decode(stl_data.get('data', ''))
-            tmp_file.write(stl_bytes)
-            temp_stl_path = tmp_file.name
+        from datetime import datetime
+
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        project_root = os.path.dirname(current_dir)
+        debug_dir = os.path.join(project_root, "projects", "temp", "cad", "blender_debug")
+        os.makedirs(debug_dir, exist_ok=True)
+
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        temp_stl_path = os.path.join(debug_dir, f"cad_{ts}.stl")
+        script_path = os.path.join(debug_dir, f"open_in_blender_{ts}.py")
+        log_path = os.path.join(debug_dir, f"blender_open_{ts}.log")
+
+        stl_bytes = base64.b64decode(b64_stl)
+        with open(temp_stl_path, "wb") as f:
+            f.write(stl_bytes)
+
+        print(f"[SERVER] Blender debug dir: {debug_dir}")
+        await sio.emit('status', {'msg': f"Blender debug files saved to: {debug_dir}"})
         
         # Try to open Blender with the STL file
         try:
@@ -751,12 +906,32 @@ async def open_blender_with_model(sid, data):
 import bpy
 import os
 
+log_path = r"{log_path}"
+def _log(msg):
+    try:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(str(msg) + "\n")
+    except Exception:
+        pass
+
+try:
+
 # Clear scene
 bpy.ops.object.select_all(action='SELECT')
 bpy.ops.object.delete(use_global=False)
 
 # Import STL
-bpy.ops.wm.stl_import(filepath="{temp_stl_path.replace('\\', '/')}")
+stl_path = r"{temp_stl_path}"
+stl_path = stl_path.replace('\\\\', '/')
+try:
+    bpy.ops.wm.stl_import(filepath=stl_path)
+except Exception as e:
+    _log("Error importing STL: " + str(e))
+    try:
+        # Older operator name fallback
+        bpy.ops.import_mesh.stl(filepath=stl_path)
+    except Exception as e:
+        _log("Error importing STL (fallback): " + str(e))
 
 # Center and scale the object
 bpy.ops.object.origin_set(type='ORIGIN_GEOMETRY', center='BOUNDS')
@@ -781,18 +956,25 @@ camera.rotation_euler = (1.1, 0, 0.785)  # Point at origin
 bpy.context.scene.camera = camera
 
 print("STL loaded successfully in Blender")
+
+except Exception as e:
+    _log("ERROR: " + str(e))
+    import traceback
+    _log(traceback.format_exc())
 '''
                 
-                # Save the script and run Blender
-                with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as script_file:
-                    script_file.write(blender_script)
-                    script_path = script_file.name
+                # Save the script
+                with open(script_path, "w", encoding="utf-8") as f:
+                    f.write(blender_script)
                 
                 # Launch Blender with the script
                 import subprocess
                 cmd = [
                     blender_agent.blender_path,
-                    script_path
+                    "--factory-startup",
+                    "--log-file", log_path,
+                    "--log-level", "2",
+                    "--python", script_path
                 ]
                 
                 print(f"[SERVER] Launching Blender: {' '.join(cmd)}")
@@ -807,11 +989,8 @@ print("STL loaded successfully in Blender")
             print(f"[SERVER] Blender error: {blender_error}")
             await sio.emit('error', {'msg': f'Blender error: {str(blender_error)}'})
         
-        # Clean up temp file
-        try:
-            os.unlink(temp_stl_path)
-        except:
-            pass
+        # Intentionally keep temporary STL/script on disk; Blender imports it after launch.
+        # (Cleanup can be done manually by deleting the OS temp folder if desired.)
             
     except Exception as e:
         print(f"Error opening Blender: {e}")
@@ -1099,17 +1278,29 @@ async def update_settings(sid, data):
             audio_loop.update_permissions(SETTINGS["tool_permissions"])
             
     if "face_auth_enabled" in data:
-        SETTINGS["face_auth_enabled"] = data["face_auth_enabled"]
-        # If turned OFF, maybe emit auth status true?
-        if not data["face_auth_enabled"]:
-             await sio.emit('auth_status', {'authenticated': True})
-             # Stop auth loop if running?
-             if authenticator:
-                 authenticator.stop() 
+        # Alfred UI: Ignore attempts to enable face auth; keep it disabled.
+        SETTINGS["face_auth_enabled"] = False
+        await sio.emit('auth_status', {'authenticated': True})
+        if authenticator:
+            try:
+                authenticator.stop()
+            except Exception:
+                pass
 
     if "camera_flipped" in data:
         SETTINGS["camera_flipped"] = data["camera_flipped"]
         print(f"[SERVER] Camera flip set to: {data['camera_flipped']}")
+
+    if "local_ai_enabled" in data:
+        SETTINGS["local_ai_enabled"] = bool(data["local_ai_enabled"])
+        # Reset fallback agent so preference applies immediately even if AudioLoop is not running.
+        global fallback_cad_agent
+        fallback_cad_agent = None
+        if audio_loop:
+            try:
+                audio_loop.set_local_ai_enabled(SETTINGS["local_ai_enabled"])
+            except Exception as e:
+                print(f"[SERVER] Failed to update local_ai_enabled on AudioLoop: {e}")
 
     save_settings()
     # Broadcast new full settings
@@ -1120,6 +1311,103 @@ async def update_settings(sid, data):
 @sio.event
 async def get_tool_permissions(sid):
     await sio.emit('tool_permissions', SETTINGS["tool_permissions"])
+
+@sio.event
+async def analyze_form(sid, data):
+    """Analyze exercise form using AI"""
+    print(f"Received form analysis request: {data.get('exercise', 'unknown')}")
+    try:
+        # Extract pose data
+        exercise = data.get('exercise', 'squats')
+        difficulty = data.get('difficulty', 'beginner')
+        joint_angles = data.get('jointAngles', {})
+        current_score = data.get('currentScore', 0)
+        feedback = data.get('feedback', [])
+        movement = data.get('movement', {})
+        
+        # Create AI prompt for form analysis
+        prompt = f"""
+        As an expert fitness trainer, analyze this {exercise} form and provide intelligent insights:
+
+        Exercise: {exercise}
+        Difficulty Level: {difficulty}
+        Current Score: {current_score}/100
+        Joint Angles: {joint_angles}
+        Feedback Issues: {feedback}
+        Movement Analysis: {movement}
+
+        Provide 2-3 specific insights in JSON format:
+        {{
+            "insights": [
+            {{
+                "title": "Specific issue or praise",
+                "description": "Detailed explanation",
+                "confidence": 0.85
+            }},
+            {{
+                "title": "Improvement suggestion", 
+                "description": "Actionable advice",
+                "confidence": 0.90
+            }}
+        ]
+        }}
+        """
+        
+        # Use the AI client to analyze
+        import ada
+        response = await ada.client.generate_content(
+            model='models/gemini-2.5-flash',
+            contents=[{'role': 'user', 'parts': [{'text': prompt}]}]
+        )
+        
+        # Parse AI response
+        ai_response = response.text
+        
+        # Try to extract JSON from response
+        import re
+        json_match = re.search(r'\{[\s\S]*\}', ai_response)
+        
+        if json_match:
+            try:
+                import json
+                insights_data = json.loads(json_match.group())
+                await sio.emit('form_analysis_response', {
+                    'insights': insights_data.get('insights', []),
+                    'recommendations': []
+                }, room=sid)
+                print(f"Sent AI analysis response for {exercise}")
+            except json.JSONDecodeError:
+                # Fallback if JSON parsing fails
+                await sio.emit('form_analysis_response', {
+                    'insights': [{
+                        'title': 'Form Analysis Complete',
+                        'description': ai_response[:200],
+                        'confidence': 0.7
+                    }],
+                    'recommendations': []
+                }, room=sid)
+        else:
+            # Fallback if no JSON found
+            await sio.emit('form_analysis_response', {
+                'insights': [{
+                    'title': 'Form Analysis',
+                    'description': ai_response[:200],
+                    'confidence': 0.6
+                }],
+                'recommendations': []
+            }, room=sid)
+            
+    except Exception as e:
+        print(f"Error in form analysis: {e}")
+        await sio.emit('form_analysis_response', {
+            'insights': [{
+                'title': 'Analysis Error',
+                'description': f'Unable to analyze form: {str(e)}',
+                'confidence': 0.0
+            }],
+            'recommendations': []
+        }, room=sid)
+
 
 @sio.event
 async def update_tool_permissions(sid, data):
@@ -1135,7 +1423,7 @@ async def update_tool_permissions(sid, data):
 if __name__ == "__main__":
     uvicorn.run(
         "server:app_socketio", 
-        host="127.0.0.1", 
+        host="0.0.0.0",  # Changed from 127.0.0.1 to allow network access
         port=8000, 
         reload=False, # Reload enabled causes spawn of worker which might miss the event loop policy patch
         loop="asyncio",
